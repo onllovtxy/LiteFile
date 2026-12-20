@@ -1,9 +1,15 @@
 package com.dualpanefm.app.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,10 +29,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DriveFolderUpload
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -37,20 +45,37 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.offset
 import com.dualpanefm.app.data.StorageHelper
 import com.dualpanefm.app.model.FileFormatters
 import com.dualpanefm.app.model.FileItem
 import com.dualpanefm.app.model.PaneState
 import com.dualpanefm.app.ui.theme.LocalPaneColors
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.roundToInt
 
 @Composable
 fun FilePane(
@@ -332,6 +357,17 @@ private fun FileRow(
     onIconClick: () -> Unit
 ) {
     val paneColors = LocalPaneColors.current
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+
+    val softLimitPx = with(density) { 56.dp.toPx() }
+    val triggerPx = with(density) { 26.dp.toPx() }
+
+    val offsetX = remember(item.path) { Animatable(0f) }
+    var rawDragPx by remember(item.path) { mutableFloatStateOf(0f) }
+    var armed by remember(item.path) { mutableStateOf(false) }
+
     val rowBg = when {
         selected -> paneColors.selectedRowBg
         isPaneActive -> paneColors.paneBg
@@ -351,64 +387,151 @@ private fun FileRow(
         }
     }
 
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
+    val currentOffset = offsetX.value
+    val revealProgress = (abs(currentOffset) / triggerPx).coerceIn(0f, 1f)
+    val backdropColor = if (selected) {
+        MaterialTheme.colorScheme.surfaceVariant
+    } else {
+        MaterialTheme.colorScheme.primaryContainer
+    }
+    val backdropTint = if (selected) {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+
+    val draggableState = rememberDraggableState { delta ->
+        rawDragPx += delta
+        val damped = applyRubberBandDamping(rawDragPx, softLimitPx)
+        val nowArmed = abs(damped) >= triggerPx
+        if (nowArmed && !armed) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+        armed = nowArmed
+        scope.launch { offsetX.snapTo(damped) }
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min)
-            .background(rowBg)
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick
+            .clipToBounds()
+            .background(backdropColor.copy(alpha = revealProgress * 0.9f))
+            .draggable(
+                state = draggableState,
+                orientation = Orientation.Horizontal,
+                onDragStarted = {
+                    rawDragPx = offsetX.value
+                    armed = abs(offsetX.value) >= triggerPx
+                },
+                onDragStopped = {
+                    val shouldToggle = armed
+                    rawDragPx = 0f
+                    armed = false
+                    if (shouldToggle) {
+                        onIconClick()
+                    }
+                    scope.launch {
+                        offsetX.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        )
+                    }
+                }
             )
-            .padding(end = 5.dp)
     ) {
-        // Left selection accent stripe
-        Box(
-            modifier = Modifier
-                .width(2.5.dp)
-                .fillMaxHeight()
-                .background(
-                    if (selected) MaterialTheme.colorScheme.primary else rowBg
+        // Revealed selection badge on the side being pulled open
+        if (abs(currentOffset) > 1f) {
+            val iconScale = 0.65f + 0.35f * revealProgress
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .padding(horizontal = 10.dp),
+                contentAlignment = if (currentOffset >= 0f) Alignment.CenterStart else Alignment.CenterEnd
+            ) {
+                Icon(
+                    imageVector = if (selected) Icons.Rounded.RemoveCircleOutline else Icons.Rounded.CheckCircle,
+                    contentDescription = if (selected) "取消选中" else "选中",
+                    tint = backdropTint.copy(alpha = 0.4f + 0.6f * revealProgress),
+                    modifier = Modifier
+                        .size(20.dp)
+                        .graphicsLayer(
+                            scaleX = iconScale,
+                            scaleY = iconScale
+                        )
                 )
-        )
-
-        // Icon tap target directly toggles multi-selection (classic MT Manager gesture)
-        Box(
-            modifier = Modifier
-                .clickable(onClick = onIconClick)
-                .padding(start = 4.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            FileTypeBadge(item = item, selected = selected)
+            }
         }
 
-        Column(
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
-                .weight(1f)
-                .padding(vertical = 5.dp)
-                .alpha(if (item.isHidden) 0.72f else 1f)
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .offset { IntOffset(currentOffset.roundToInt(), 0) }
+                .background(rowBg)
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = onLongClick
+                )
+                .padding(end = 5.dp)
         ) {
-            Text(
-                text = if (item.isSymlink) "${item.name} ↗" else item.name,
-                color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 12.sp,
-                lineHeight = 14.sp,
-                fontWeight = if (item.isDirectory) FontWeight.Medium else FontWeight.Normal,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+            // Left selection accent stripe
+            Box(
+                modifier = Modifier
+                    .width(2.5.dp)
+                    .fillMaxHeight()
+                    .background(
+                        if (selected) MaterialTheme.colorScheme.primary else rowBg
+                    )
             )
-            Spacer(modifier = Modifier.height(1.dp))
-            Text(
-                text = metaText,
-                color = paneColors.subtleText,
-                fontSize = 9.5.sp,
-                lineHeight = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+
+            // Icon tap target directly toggles multi-selection (classic MT Manager gesture)
+            Box(
+                modifier = Modifier
+                    .clickable(onClick = onIconClick)
+                    .padding(start = 4.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                FileTypeBadge(item = item, selected = selected)
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 5.dp)
+                    .alpha(if (item.isHidden) 0.72f else 1f)
+            ) {
+                Text(
+                    text = if (item.isSymlink) "${item.name} ↗" else item.name,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 12.sp,
+                    lineHeight = 14.sp,
+                    fontWeight = if (item.isDirectory) FontWeight.Medium else FontWeight.Normal,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(1.dp))
+                Text(
+                    text = metaText,
+                    color = paneColors.subtleText,
+                    fontSize = 9.5.sp,
+                    lineHeight = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
+}
+
+private fun applyRubberBandDamping(rawPx: Float, softLimitPx: Float): Float {
+    val magnitude = abs(rawPx)
+    val sign = if (rawPx >= 0f) 1f else -1f
+    val damped = softLimitPx * (1f - exp(-magnitude / softLimitPx))
+    return sign * damped
 }
 
 @Composable
