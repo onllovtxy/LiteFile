@@ -29,12 +29,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DriveFolderUpload
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -56,7 +54,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -394,11 +391,6 @@ private fun FileRow(
     } else {
         MaterialTheme.colorScheme.primaryContainer
     }
-    val backdropTint = if (selected) {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    } else {
-        MaterialTheme.colorScheme.primary
-    }
 
     val draggableState = rememberDraggableState { delta ->
         rawDragPx += delta
@@ -415,7 +407,7 @@ private fun FileRow(
         modifier = Modifier
             .fillMaxWidth()
             .clipToBounds()
-            .background(backdropColor.copy(alpha = revealProgress * 0.9f))
+            .background(backdropColor.copy(alpha = revealProgress * 0.85f))
             .draggable(
                 state = draggableState,
                 orientation = Orientation.Horizontal,
@@ -442,29 +434,6 @@ private fun FileRow(
                 }
             )
     ) {
-        // Revealed selection badge on the side being pulled open
-        if (abs(currentOffset) > 1f) {
-            val iconScale = 0.65f + 0.35f * revealProgress
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .padding(horizontal = 10.dp),
-                contentAlignment = if (currentOffset >= 0f) Alignment.CenterStart else Alignment.CenterEnd
-            ) {
-                Icon(
-                    imageVector = if (selected) Icons.Rounded.RemoveCircleOutline else Icons.Rounded.CheckCircle,
-                    contentDescription = if (selected) "取消选中" else "选中",
-                    tint = backdropTint.copy(alpha = 0.4f + 0.6f * revealProgress),
-                    modifier = Modifier
-                        .size(20.dp)
-                        .graphicsLayer(
-                            scaleX = iconScale,
-                            scaleY = iconScale
-                        )
-                )
-            }
-        }
-
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -488,14 +457,14 @@ private fun FileRow(
                     )
             )
 
-            // Icon tap target directly toggles multi-selection (classic MT Manager gesture)
+            // Icon tap target directly toggles multi-selection (no checkbox shown)
             Box(
                 modifier = Modifier
                     .clickable(onClick = onIconClick)
                     .padding(start = 4.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
                 contentAlignment = Alignment.Center
             ) {
-                FileTypeBadge(item = item, selected = selected)
+                FileTypeBadge(item = item)
             }
 
             Column(
@@ -506,10 +475,14 @@ private fun FileRow(
             ) {
                 Text(
                     text = if (item.isSymlink) "${item.name} ↗" else item.name,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
                     fontSize = 12.sp,
                     lineHeight = 14.sp,
-                    fontWeight = if (item.isDirectory) FontWeight.Medium else FontWeight.Normal,
+                    fontWeight = if (selected || item.isDirectory) FontWeight.Medium else FontWeight.Normal,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
