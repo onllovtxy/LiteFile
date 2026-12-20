@@ -1,0 +1,685 @@
+package com.dualpanefm.app.ui
+
+import android.app.Application
+import android.content.Context
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.dualpanefm.app.data.FileRepository
+import com.dualpanefm.app.data.StorageHelper
+import com.dualpanefm.app.model.ArchiveListing
+import com.dualpanefm.app.model.ConflictDecision
+import com.dualpanefm.app.model.ConflictPrompt
+import com.dualpanefm.app.model.FileFormatters
+import com.dualpanefm.app.model.FileItem
+import com.dualpanefm.app.model.OperationProgress
+import com.dualpanefm.app.model.PaneSide
+import com.dualpanefm.app.model.PaneState
+import com.dualpanefm.app.model.PropertiesInfo
+import com.dualpanefm.app.model.SortField
+import com.dualpanefm.app.model.SortOrder
+import com.dualpanefm.app.model.TextFileContent
+import com.dualpanefm.app.model.ThemeMode
+import com.dualpanefm.app.model.TransferMode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+
+sealed interface ActiveDialog {
+    data class ItemActions(val side: PaneSide, val item: FileItem) : ActiveDialog
+    data class CreateEntry(val side: PaneSide, val isFolder: Boolean) : ActiveDialog
+    data class RenameEntry(val side: PaneSide, val item: FileItem) : ActiveDialog
+    data class DeleteConfirm(val side: PaneSide, val items: List<FileItem>) : ActiveDialog
+    data class PathJump(val side: PaneSide, val initialPath: String) : ActiveDialog
+    data class SortOptions(val currentField: SortField, val currentOrder: SortOrder) : ActiveDialog
+    data class Properties(val info: PropertiesInfo?, val isLoading: Boolean, val error: String? = null) : ActiveDialog
+    data class TextPreview(val content: TextFileContent, val isLoading: Boolean = false) : ActiveDialog
+    data class ImageViewer(val item: FileItem) : ActiveDialog
+    data class PdfPreview(val item: FileItem) : ActiveDialog
+    data class AudioPreview(val item: FileItem) : ActiveDialog
+    data class VideoPreview(val item: FileItem) : ActiveDialog
+    data class ArchivePreview(
+        val item: FileItem,
+        val listing: ArchiveListing? = null,
+        val isLoading: Boolean = true,
+        val error: String? = null
+    ) : ActiveDialog
+}
+
+data class MainUiState(
+    val hasStoragePermission: Boolean = false,
+    val activeSide: PaneSide = PaneSide.LEFT,
+    val leftPane: PaneState,
+    val rightPane: PaneState,
+    val sortField: SortField = SortField.NAME,
+    val sortOrder: SortOrder = SortOrder.ASC,
+    val showHidden: Boolean = false,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val activeDialog: ActiveDialog? = null,
+    val operationProgress: OperationProgress? = null,
+    val conflictPrompt: ConflictPrompt? = null
+) {
+    val activePane: PaneState get() = if (activeSide == PaneSide.LEFT) leftPane else rightPane
+    val inactivePane: PaneState get() = if (activeSide == PaneSide.LEFT) rightPane else leftPane
+}
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val repository = FileRepository()
+    private val rootPath = StorageHelper.primaryStoragePath()
+
+    private val _uiState = MutableStateFlow(
+        MainUiState(
+            hasStoragePermission = StorageHelper.hasAllFilesAccess(application),
+            leftPane = PaneState(
+                side = PaneSide.LEFT,
+                currentPath = sanitizeSavedPath(prefs.getString(KEY_LEFT_PATH, null))
+            ),
+            rightPane = PaneState(
+                side = PaneSide.RIGHT,
+                currentPath = sanitizeSavedPath(prefs.getString(KEY_RIGHT_PATH, null))
+            ),
+            sortField = loadSortField(),
+            sortOrder = loadSortOrder(),
+            showHidden = prefs.getBoolean(KEY_SHOW_HIDDEN, false),
+            themeMode = loadThemeMode()
+        )
+    )
+    val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+    private var leftLoadJob: Job? = null
+    private var rightLoadJob: Job? = null
+    private var operationJob: Job? = null
+    private var conflictDeferred: CompletableDeferred<ConflictDecision?>? = null
+
+    init {
+        if (_uiState.value.hasStoragePermission) {
+            refreshBoth()
+        }
+    }
+
+    fun onPermissionChecked() {
+        val granted = StorageHelper.hasAllFilesAccess(getApplication())
+        val wasGranted = _uiState.value.hasStoragePermission
+        _uiState.update { it.copy(hasStoragePermission = granted) }
+        if (granted && !wasGranted) {
+            refreshBoth()
+        } else if (granted && _uiState.value.leftPane.items.isEmpty() && _uiState.value.leftPane.errorMessage == null) {
+            refreshBoth()
+        }
+    }
+
+    fun setActiveSide(side: PaneSide) {
+        if (_uiState.value.activeSide != side) {
+            _uiState.update { it.copy(activeSide = side) }
+        }
+    }
+
+    fun navigateTo(side: PaneSide, targetPath: String) {
+        val clean = targetPath.trim().ifEmpty { rootPath }
+        val file = File(clean)
+        if (!file.exists() || !file.isDirectory) {
+            emitMessage("目录不存在：$clean")
+            return
+        }
+        setActiveSide(side)
+        updatePane(side) {
+            it.copy(
+                currentPath = file.absolutePath,
+                selectedPaths = emptySet(),
+                filterQuery = "",
+                isFilterVisible = false
+            )
+        }
+        savePanePath(side, file.absolutePath)
+        loadPane(side, file.absolutePath)
+    }
+
+    fun navigateUp(side: PaneSide) {
+        val current = paneState(side).currentPath
+        if (StorageHelper.isAtStorageRoot(current)) return
+        val parent = StorageHelper.parentPath(current) ?: return
+        navigateTo(side, parent)
+    }
+
+    fun syncOppositePaneToActive() {
+        val active = _uiState.value.activePane
+        val opposite = _uiState.value.activeSide.opposite()
+        navigateTo(opposite, active.currentPath)
+        setActiveSide(active.side)
+        emitMessage("已将${opposite.label}同步至当前目录")
+    }
+
+    fun refreshBoth() {
+        loadPane(PaneSide.LEFT)
+        loadPane(PaneSide.RIGHT)
+    }
+
+    fun refreshPane(side: PaneSide) {
+        loadPane(side)
+    }
+
+    fun toggleFilterVisible(side: PaneSide = _uiState.value.activeSide) {
+        setActiveSide(side)
+        val pane = paneState(side)
+        val nextVisible = !pane.isFilterVisible
+        updatePane(side) {
+            it.copy(
+                isFilterVisible = nextVisible,
+                filterQuery = if (nextVisible) it.filterQuery else ""
+            )
+        }
+        if (!nextVisible && pane.filterQuery.isNotEmpty()) {
+            loadPane(side)
+        }
+    }
+
+    fun updateFilterQuery(side: PaneSide, query: String) {
+        updatePane(side) { it.copy(filterQuery = query) }
+        loadPane(side)
+    }
+
+    fun toggleItemSelection(side: PaneSide, item: FileItem) {
+        setActiveSide(side)
+        updatePane(side) { pane ->
+            val next = if (item.path in pane.selectedPaths) {
+                pane.selectedPaths - item.path
+            } else {
+                pane.selectedPaths + item.path
+            }
+            pane.copy(selectedPaths = next)
+        }
+    }
+
+    fun selectAll(side: PaneSide) {
+        setActiveSide(side)
+        updatePane(side) { pane ->
+            pane.copy(selectedPaths = pane.items.map { it.path }.toSet())
+        }
+    }
+
+    fun invertSelection(side: PaneSide) {
+        setActiveSide(side)
+        updatePane(side) { pane ->
+            val next = pane.items.map { it.path }.filter { it !in pane.selectedPaths }.toSet()
+            pane.copy(selectedPaths = next)
+        }
+    }
+
+    fun clearSelection(side: PaneSide) {
+        updatePane(side) { it.copy(selectedPaths = emptySet()) }
+    }
+
+    fun handleItemClick(side: PaneSide, item: FileItem, openWithSystem: (File) -> Unit) {
+        setActiveSide(side)
+        val pane = paneState(side)
+        if (pane.isSelectionMode) {
+            toggleItemSelection(side, item)
+            return
+        }
+        if (item.isDirectory) {
+            navigateTo(side, item.path)
+            return
+        }
+        if (item.isPreviewable) {
+            openPreview(item)
+        } else {
+            openWithSystem(item.toFile())
+        }
+    }
+
+    fun showItemActions(side: PaneSide, item: FileItem) {
+        setActiveSide(side)
+        _uiState.update { it.copy(activeDialog = ActiveDialog.ItemActions(side, item)) }
+    }
+
+    fun showCreateDialog(isFolder: Boolean, side: PaneSide = _uiState.value.activeSide) {
+        setActiveSide(side)
+        _uiState.update { it.copy(activeDialog = ActiveDialog.CreateEntry(side, isFolder)) }
+    }
+
+    fun showRenameDialog(side: PaneSide, item: FileItem) {
+        _uiState.update { it.copy(activeDialog = ActiveDialog.RenameEntry(side, item)) }
+    }
+
+    fun showDeleteDialog(side: PaneSide, items: List<FileItem>) {
+        if (items.isEmpty()) return
+        _uiState.update { it.copy(activeDialog = ActiveDialog.DeleteConfirm(side, items)) }
+    }
+
+    fun showPathJumpDialog(side: PaneSide) {
+        setActiveSide(side)
+        val current = paneState(side).currentPath
+        _uiState.update { it.copy(activeDialog = ActiveDialog.PathJump(side, current)) }
+    }
+
+    fun showSortDialog() {
+        val s = _uiState.value
+        _uiState.update { it.copy(activeDialog = ActiveDialog.SortOptions(s.sortField, s.sortOrder)) }
+    }
+
+    fun dismissDialog() {
+        _uiState.update { it.copy(activeDialog = null) }
+    }
+
+    fun applySort(field: SortField, order: SortOrder) {
+        prefs.edit()
+            .putString(KEY_SORT_FIELD, field.name)
+            .putString(KEY_SORT_ORDER, order.name)
+            .apply()
+        _uiState.update {
+            it.copy(
+                sortField = field,
+                sortOrder = order,
+                activeDialog = null
+            )
+        }
+        refreshBoth()
+    }
+
+    fun toggleShowHidden() {
+        val next = !_uiState.value.showHidden
+        prefs.edit().putBoolean(KEY_SHOW_HIDDEN, next).apply()
+        _uiState.update { it.copy(showHidden = next) }
+        refreshBoth()
+        emitMessage(if (next) "已显示隐藏文件" else "已隐藏以 . 开头的文件")
+    }
+
+    fun cycleThemeMode() {
+        val next = when (_uiState.value.themeMode) {
+            ThemeMode.SYSTEM -> ThemeMode.LIGHT
+            ThemeMode.LIGHT -> ThemeMode.DARK
+            ThemeMode.DARK -> ThemeMode.SYSTEM
+        }
+        prefs.edit().putString(KEY_THEME_MODE, next.name).apply()
+        _uiState.update { it.copy(themeMode = next) }
+        emitMessage("主题：${next.label}")
+    }
+
+    fun createEntry(side: PaneSide, name: String, isFolder: Boolean) {
+        val parentPath = paneState(side).currentPath
+        viewModelScope.launch {
+            val result = if (isFolder) {
+                repository.createFolder(parentPath, name)
+            } else {
+                repository.createFile(parentPath, name)
+            }
+            result.onSuccess {
+                dismissDialog()
+                emitMessage(if (isFolder) "已创建文件夹：${it.name}" else "已创建文件：${it.name}")
+                refreshMatchingPanes(parentPath)
+            }.onFailure { err ->
+                emitMessage(err.message ?: "创建失败")
+            }
+        }
+    }
+
+    fun renameEntry(side: PaneSide, item: FileItem, newName: String) {
+        val parentPath = paneState(side).currentPath
+        viewModelScope.launch {
+            repository.rename(item.path, newName)
+                .onSuccess {
+                    dismissDialog()
+                    clearSelection(side)
+                    emitMessage("已重命名为：${it.name}")
+                    refreshMatchingPanes(parentPath)
+                }
+                .onFailure { err ->
+                    emitMessage(err.message ?: "重命名失败")
+                }
+        }
+    }
+
+    fun deleteEntries(side: PaneSide, items: List<FileItem>) {
+        dismissDialog()
+        if (items.isEmpty()) return
+        if (operationJob?.isActive == true) {
+            emitMessage("已有文件操作正在进行")
+            return
+        }
+        operationJob = viewModelScope.launch {
+            try {
+                val summary = repository.delete(items.map { it.path }) { progress ->
+                    _uiState.update { it.copy(operationProgress = progress) }
+                }
+                clearSelection(side)
+                val msg = buildString {
+                    append("已删除 ${summary.succeeded} 项")
+                    if (summary.failed > 0) {
+                        append("，失败 ${summary.failed} 项")
+                        summary.errors.firstOrNull()?.let { append("（$it）") }
+                    }
+                }
+                emitMessage(msg)
+            } catch (_: CancellationException) {
+                emitMessage("已取消删除")
+            } finally {
+                _uiState.update { it.copy(operationProgress = null) }
+                refreshBoth()
+            }
+        }
+    }
+
+    fun transferToOpposite(sourceSide: PaneSide, items: List<FileItem>, mode: TransferMode) {
+        dismissDialog()
+        if (items.isEmpty()) return
+        val targetSide = sourceSide.opposite()
+        val targetPath = paneState(targetSide).currentPath
+        if (operationJob?.isActive == true) {
+            emitMessage("已有文件操作正在进行")
+            return
+        }
+
+        operationJob = viewModelScope.launch {
+            try {
+                val summary = repository.transfer(
+                    sourcePaths = items.map { it.path },
+                    targetDirPath = targetPath,
+                    mode = mode,
+                    onConflict = { prompt -> askConflictDecision(prompt) },
+                    onProgress = { progress ->
+                        _uiState.update { it.copy(operationProgress = progress) }
+                    }
+                )
+                clearSelection(sourceSide)
+                val msg = buildString {
+                    append("${mode.label}完成：成功 ${summary.succeeded} 项")
+                    if (summary.skipped > 0) append("，跳过 ${summary.skipped} 项")
+                    if (summary.failed > 0) {
+                        append("，失败 ${summary.failed} 项")
+                        summary.errors.firstOrNull()?.let { append("（$it）") }
+                    } else if (summary.errors.isNotEmpty()) {
+                        append("（${summary.errors.first()}）")
+                    }
+                }
+                emitMessage(msg)
+            } catch (_: CancellationException) {
+                emitMessage("已取消${mode.label}")
+            } finally {
+                conflictDeferred?.complete(null)
+                conflictDeferred = null
+                _uiState.update {
+                    it.copy(
+                        operationProgress = null,
+                        conflictPrompt = null
+                    )
+                }
+                refreshBoth()
+            }
+        }
+    }
+
+    fun resolveConflict(decision: ConflictDecision?) {
+        val deferred = conflictDeferred
+        conflictDeferred = null
+        _uiState.update { it.copy(conflictPrompt = null) }
+        deferred?.complete(decision)
+    }
+
+    fun cancelActiveOperation() {
+        conflictDeferred?.complete(null)
+        conflictDeferred = null
+        operationJob?.cancel()
+        _uiState.update { it.copy(operationProgress = null, conflictPrompt = null) }
+    }
+
+    fun showProperties(items: List<FileItem>) {
+        if (items.isEmpty()) return
+        _uiState.update {
+            it.copy(activeDialog = ActiveDialog.Properties(info = null, isLoading = true))
+        }
+        viewModelScope.launch {
+            repository.getProperties(items.map { it.path })
+                .onSuccess { info ->
+                    _uiState.update {
+                        if (it.activeDialog is ActiveDialog.Properties) {
+                            it.copy(activeDialog = ActiveDialog.Properties(info = info, isLoading = false))
+                        } else it
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        if (it.activeDialog is ActiveDialog.Properties) {
+                            it.copy(
+                                activeDialog = ActiveDialog.Properties(
+                                    info = null,
+                                    isLoading = false,
+                                    error = err.message ?: "读取属性失败"
+                                )
+                            )
+                        } else it
+                    }
+                }
+        }
+    }
+
+    fun openPreview(item: FileItem) {
+        when {
+            item.isImagePreviewable -> {
+                _uiState.update { it.copy(activeDialog = ActiveDialog.ImageViewer(item)) }
+            }
+
+            item.isPdfPreviewable -> {
+                _uiState.update { it.copy(activeDialog = ActiveDialog.PdfPreview(item)) }
+            }
+
+            item.isAudioPreviewable -> {
+                _uiState.update { it.copy(activeDialog = ActiveDialog.AudioPreview(item)) }
+            }
+
+            item.isVideoPreviewable -> {
+                _uiState.update { it.copy(activeDialog = ActiveDialog.VideoPreview(item)) }
+            }
+
+            item.isArchivePreviewable -> {
+                _uiState.update { it.copy(activeDialog = ActiveDialog.ArchivePreview(item = item, isLoading = true)) }
+                viewModelScope.launch {
+                    repository.listZipEntries(item.path)
+                        .onSuccess { listing ->
+                            _uiState.update {
+                                val current = it.activeDialog
+                                if (current is ActiveDialog.ArchivePreview && current.item.path == item.path) {
+                                    it.copy(activeDialog = current.copy(listing = listing, isLoading = false))
+                                } else it
+                            }
+                        }
+                        .onFailure { err ->
+                            _uiState.update {
+                                val current = it.activeDialog
+                                if (current is ActiveDialog.ArchivePreview && current.item.path == item.path) {
+                                    it.copy(
+                                        activeDialog = current.copy(
+                                            isLoading = false,
+                                            error = err.message ?: "无法读取该压缩包"
+                                        )
+                                    )
+                                } else it
+                            }
+                        }
+                }
+            }
+
+            item.isTextPreviewable -> {
+                val placeholder = TextFileContent(
+                    path = item.path,
+                    name = item.name,
+                    text = "",
+                    truncated = false,
+                    isBinary = false,
+                    sizeBytes = item.size
+                )
+                _uiState.update {
+                    it.copy(activeDialog = ActiveDialog.TextPreview(content = placeholder, isLoading = true))
+                }
+                viewModelScope.launch {
+                    repository.readTextFile(item.path)
+                        .onSuccess { content ->
+                            _uiState.update {
+                                val current = it.activeDialog
+                                if (current is ActiveDialog.TextPreview && current.content.path == item.path) {
+                                    it.copy(activeDialog = ActiveDialog.TextPreview(content = content, isLoading = false))
+                                } else it
+                            }
+                        }
+                        .onFailure { err ->
+                            dismissDialog()
+                            emitMessage(err.message ?: "打开文本失败")
+                        }
+                }
+            }
+        }
+    }
+
+    fun handleBackPress(): Boolean {
+        val state = _uiState.value
+        if (state.activeDialog != null) {
+            dismissDialog()
+            return true
+        }
+        if (state.activePane.isSelectionMode) {
+            clearSelection(state.activeSide)
+            return true
+        }
+        if (state.activePane.isFilterVisible) {
+            toggleFilterVisible(state.activeSide)
+            return true
+        }
+        if (!StorageHelper.isAtStorageRoot(state.activePane.currentPath)) {
+            navigateUp(state.activeSide)
+            return true
+        }
+        return false
+    }
+
+    fun emitMessage(message: String) {
+        _messages.tryEmit(message)
+    }
+
+    private suspend fun askConflictDecision(prompt: ConflictPrompt): ConflictDecision? {
+        val deferred = CompletableDeferred<ConflictDecision?>()
+        conflictDeferred = deferred
+        _uiState.update { it.copy(conflictPrompt = prompt) }
+        return deferred.await()
+    }
+
+    private fun refreshMatchingPanes(changedDirPath: String) {
+        val left = _uiState.value.leftPane.currentPath
+        val right = _uiState.value.rightPane.currentPath
+        if (left == changedDirPath) loadPane(PaneSide.LEFT)
+        if (right == changedDirPath) loadPane(PaneSide.RIGHT)
+    }
+
+    private fun loadPane(side: PaneSide, pathOverride: String? = null) {
+        val state = _uiState.value
+        if (!state.hasStoragePermission) return
+        val pane = paneState(side)
+        val path = pathOverride ?: pane.currentPath
+
+        val job = viewModelScope.launch {
+            updatePane(side) { it.copy(isLoading = true, errorMessage = null) }
+            val result = repository.listDirectory(
+                dirPath = path,
+                sortField = _uiState.value.sortField,
+                sortOrder = _uiState.value.sortOrder,
+                showHidden = _uiState.value.showHidden,
+                filterQuery = paneState(side).filterQuery
+            )
+            result.onSuccess { listing ->
+                val visiblePaths = listing.items.mapTo(HashSet(listing.items.size)) { it.path }
+                updatePane(side) { cur ->
+                    cur.copy(
+                        currentPath = listing.path,
+                        items = listing.items,
+                        selectedPaths = cur.selectedPaths.intersect(visiblePaths),
+                        isLoading = false,
+                        errorMessage = null,
+                        folderCount = listing.folderCount,
+                        fileCount = listing.fileCount,
+                        freeSpaceText = FileFormatters.formatSize(listing.freeSpaceBytes),
+                        totalSpaceText = FileFormatters.formatSize(listing.totalSpaceBytes),
+                        refreshVersion = cur.refreshVersion + 1
+                    )
+                }
+            }.onFailure { err ->
+                updatePane(side) { cur ->
+                    cur.copy(
+                        items = emptyList(),
+                        selectedPaths = emptySet(),
+                        isLoading = false,
+                        errorMessage = err.message ?: "无法读取目录",
+                        folderCount = 0,
+                        fileCount = 0
+                    )
+                }
+            }
+        }
+
+        if (side == PaneSide.LEFT) {
+            leftLoadJob?.cancel()
+            leftLoadJob = job
+        } else {
+            rightLoadJob?.cancel()
+            rightLoadJob = job
+        }
+    }
+
+    private fun paneState(side: PaneSide): PaneState =
+        if (side == PaneSide.LEFT) _uiState.value.leftPane else _uiState.value.rightPane
+
+    private fun updatePane(side: PaneSide, transform: (PaneState) -> PaneState) {
+        _uiState.update { state ->
+            if (side == PaneSide.LEFT) {
+                state.copy(leftPane = transform(state.leftPane))
+            } else {
+                state.copy(rightPane = transform(state.rightPane))
+            }
+        }
+    }
+
+    private fun sanitizeSavedPath(saved: String?): String {
+        if (!saved.isNullOrBlank()) {
+            val file = File(saved)
+            if (file.exists() && file.isDirectory) return file.absolutePath
+        }
+        return rootPath
+    }
+
+    private fun savePanePath(side: PaneSide, path: String) {
+        val key = if (side == PaneSide.LEFT) KEY_LEFT_PATH else KEY_RIGHT_PATH
+        prefs.edit().putString(key, path).apply()
+    }
+
+    private fun loadSortField(): SortField =
+        runCatching { SortField.valueOf(prefs.getString(KEY_SORT_FIELD, SortField.NAME.name)!!) }
+            .getOrDefault(SortField.NAME)
+
+    private fun loadSortOrder(): SortOrder =
+        runCatching { SortOrder.valueOf(prefs.getString(KEY_SORT_ORDER, SortOrder.ASC.name)!!) }
+            .getOrDefault(SortOrder.ASC)
+
+    private fun loadThemeMode(): ThemeMode =
+        runCatching { ThemeMode.valueOf(prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)!!) }
+            .getOrDefault(ThemeMode.SYSTEM)
+
+    companion object {
+        private const val PREFS_NAME = "dual_pane_fm_prefs"
+        private const val KEY_LEFT_PATH = "left_path"
+        private const val KEY_RIGHT_PATH = "right_path"
+        private const val KEY_SORT_FIELD = "sort_field"
+        private const val KEY_SORT_ORDER = "sort_order"
+        private const val KEY_SHOW_HIDDEN = "show_hidden"
+        private const val KEY_THEME_MODE = "theme_mode"
+    }
+}
