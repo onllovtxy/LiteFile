@@ -30,9 +30,14 @@ export GRADLE_USER_HOME="D:/AAA-Tools/gradle/.gradle"
 
 # 运行单元测试并构建 Debug APK
 gradle testDebugUnitTest assembleDebug
+
+# 构建签名 Release APK（需本地 keystore.properties 与密钥文件，均已被 .gitignore 排除）
+gradle assembleRelease
 ```
 
-产物路径：`app/build/outputs/apk/debug/app-debug.apk`
+产物路径：
+- Debug：`app/build/outputs/apk/debug/app-debug.apk`
+- Release：`app/build/outputs/apk/release/app-release.apk`
 
 ## 说明
 

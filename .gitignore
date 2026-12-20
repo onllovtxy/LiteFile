@@ -7,4 +7,6 @@ app/build/
 .DS_Store
 *.jks
 *.keystore
+keystore/
+keystore.properties
 captures/
