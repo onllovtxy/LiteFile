@@ -2,8 +2,13 @@ package com.dualpanefm.app.ui.components
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Drawable
 import android.media.ExifInterface
+import android.os.Build
+import android.widget.ImageView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -14,10 +19,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.BrokenImage
@@ -28,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -46,18 +52,32 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.dualpanefm.app.model.FileFormatters
 import com.dualpanefm.app.model.FileItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
 
-private data class DecodedImage(
-    val bitmap: Bitmap,
-    val originalWidth: Int,
+private sealed interface PreviewMedia {
+    val originalWidth: Int
     val originalHeight: Int
-)
+
+    data class StaticBitmap(
+        val bitmap: Bitmap,
+        override val originalWidth: Int,
+        override val originalHeight: Int
+    ) : PreviewMedia
+
+    data class AnimatedDrawable(
+        val drawable: Drawable,
+        override val originalWidth: Int,
+        override val originalHeight: Int
+    ) : PreviewMedia
+}
 
 @Composable
 fun ImageViewerDialog(
@@ -66,19 +86,31 @@ fun ImageViewerDialog(
     onShare: () -> Unit,
     onOpenWithSystem: () -> Unit
 ) {
-    var decoded by remember(item.path) { mutableStateOf<DecodedImage?>(null) }
+    var media by remember(item.path) { mutableStateOf<PreviewMedia?>(null) }
     var isLoading by remember(item.path) { mutableStateOf(true) }
     var errorMessage by remember(item.path) { mutableStateOf<String?>(null) }
 
     var scale by remember(item.path) { mutableFloatStateOf(1f) }
     var offset by remember(item.path) { mutableStateOf(Offset.Zero) }
 
+    DisposableEffect(media) {
+        val current = media
+        onDispose {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                current is PreviewMedia.AnimatedDrawable &&
+                current.drawable is AnimatedImageDrawable
+            ) {
+                runCatching { current.drawable.stop() }
+            }
+        }
+    }
+
     LaunchedEffect(item.path) {
         isLoading = true
         errorMessage = null
         val result = withContext(Dispatchers.IO) { decodeImageSafely(item.path) }
         result.onSuccess {
-            decoded = it
+            media = it
         }.onFailure { err ->
             errorMessage = err.message ?: "无法解码该图片"
         }
@@ -136,7 +168,7 @@ fun ImageViewerDialog(
                         )
                     }
 
-                    errorMessage != null || decoded == null -> {
+                    errorMessage != null || media == null -> {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -156,9 +188,49 @@ fun ImageViewerDialog(
                         }
                     }
 
+                    media is PreviewMedia.AnimatedDrawable -> {
+                        val anim = media as PreviewMedia.AnimatedDrawable
+                        AndroidView(
+                            factory = { ctx ->
+                                ImageView(ctx).apply {
+                                    scaleType = ImageView.ScaleType.FIT_CENTER
+                                    adjustViewBounds = false
+                                    setImageDrawable(anim.drawable)
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                                        anim.drawable is AnimatedImageDrawable
+                                    ) {
+                                        anim.drawable.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+                                        anim.drawable.start()
+                                    }
+                                }
+                            },
+                            update = { view ->
+                                if (view.drawable !== anim.drawable) {
+                                    view.setImageDrawable(anim.drawable)
+                                }
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                                    anim.drawable is AnimatedImageDrawable &&
+                                    !anim.drawable.isRunning
+                                ) {
+                                    anim.drawable.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+                                    anim.drawable.start()
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer(
+                                    scaleX = scale,
+                                    scaleY = scale,
+                                    translationX = offset.x,
+                                    translationY = offset.y
+                                )
+                        )
+                    }
+
                     else -> {
+                        val staticMedia = media as PreviewMedia.StaticBitmap
                         Image(
-                            bitmap = decoded!!.bitmap.asImageBitmap(),
+                            bitmap = staticMedia.bitmap.asImageBitmap(),
                             contentDescription = item.name,
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
@@ -200,7 +272,10 @@ fun ImageViewerDialog(
                         overflow = TextOverflow.Ellipsis
                     )
                     val meta = buildString {
-                        decoded?.let { append("${it.originalWidth} × ${it.originalHeight} · ") }
+                        media?.let {
+                            if (it is PreviewMedia.AnimatedDrawable) append("动图 · ")
+                            append("${it.originalWidth} × ${it.originalHeight} · ")
+                        }
                         append(FileFormatters.formatSize(item.size))
                     }
                     Text(
@@ -229,8 +304,41 @@ fun ImageViewerDialog(
     }
 }
 
-private fun decodeImageSafely(path: String, maxEdgePx: Int = 2048): Result<DecodedImage> =
+private fun decodeImageSafely(path: String, maxEdgePx: Int = 2048): Result<PreviewMedia> =
     runCatching {
+        val file = File(path)
+        val ext = file.extension.lowercase(Locale.ROOT)
+
+        // Use ImageDecoder on Android 9+ for animated GIF / WebP (and fallback cleanly if unsupported)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && (ext == "gif" || ext == "webp")) {
+            val decodedAnimated = runCatching {
+                var origW = 0
+                var origH = 0
+                val source = ImageDecoder.createSource(file)
+                val drawable = ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
+                    origW = info.size.width
+                    origH = info.size.height
+                    if (origW > maxEdgePx || origH > maxEdgePx) {
+                        val scale = maxEdgePx.toFloat() / maxOf(origW, origH).toFloat()
+                        decoder.setTargetSize(
+                            (origW * scale).toInt().coerceAtLeast(1),
+                            (origH * scale).toInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+                if (drawable is AnimatedImageDrawable) {
+                    PreviewMedia.AnimatedDrawable(drawable, origW, origH)
+                } else {
+                    null
+                }
+            }.getOrNull()
+
+            if (decodedAnimated != null) {
+                return@runCatching decodedAnimated
+            }
+        }
+
+        // Static image path (JPG, PNG, BMP, static WebP, HEIC, ICO, and API 26-27 fallback)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, bounds)
         val rawW = bounds.outWidth
@@ -260,7 +368,7 @@ private fun decodeImageSafely(path: String, maxEdgePx: Int = 2048): Result<Decod
 
         val displayW = if (rotationDegrees == 90f || rotationDegrees == 270f) rawH else rawW
         val displayH = if (rotationDegrees == 90f || rotationDegrees == 270f) rawW else rawH
-        DecodedImage(finalBitmap, displayW, displayH)
+        PreviewMedia.StaticBitmap(finalBitmap, displayW, displayH)
     }
 
 private fun readExifRotationDegrees(path: String): Float = runCatching {
