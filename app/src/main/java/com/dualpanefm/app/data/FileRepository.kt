@@ -20,9 +20,12 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.charset.Charset
 import java.nio.file.Files
 import java.util.Locale
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 import kotlin.coroutines.coroutineContext
 
 data class DirectoryListing(
@@ -424,40 +427,393 @@ class FileRepository {
                 if (!file.exists() || file.isDirectory) {
                     throw IOException("无法读取该压缩包")
                 }
-                ZipFile(file).use { zip ->
-                    val allEntries = mutableListOf<ArchiveEntryItem>()
-                    var total = 0
-                    val enumeration = zip.entries()
-                    while (enumeration.hasMoreElements()) {
-                        coroutineContext.ensureActive()
-                        val entry = enumeration.nextElement()
-                        total++
-                        if (allEntries.size < maxEntries) {
-                            allEntries.add(
-                                ArchiveEntryItem(
-                                    name = entry.name,
-                                    isDirectory = entry.isDirectory,
-                                    size = entry.size.coerceAtLeast(0L),
-                                    compressedSize = entry.compressedSize.coerceAtLeast(0L)
-                                )
+                val (zip, rawEntries) = openZipWithFallback(file)
+                zip.use {
+                    val allEntries = rawEntries
+                        .take(maxEntries)
+                        .map { entry ->
+                            ArchiveEntryItem(
+                                name = entry.name,
+                                isDirectory = entry.isDirectory,
+                                size = entry.size.coerceAtLeast(0L),
+                                compressedSize = entry.compressedSize.coerceAtLeast(0L)
                             )
                         }
-                    }
-                    allEntries.sortWith(
-                        compareByDescending<ArchiveEntryItem> { it.isDirectory }
-                            .thenBy { it.name.lowercase(Locale.ROOT) }
-                    )
+                        .sortedWith(
+                            compareByDescending<ArchiveEntryItem> { it.isDirectory }
+                                .thenBy { it.name.lowercase(Locale.ROOT) }
+                        )
                     ArchiveListing(
                         name = file.name,
                         path = file.absolutePath,
                         entries = allEntries,
-                        totalEntries = total,
-                        truncated = total > maxEntries,
+                        totalEntries = rawEntries.size,
+                        truncated = rawEntries.size > maxEntries,
                         fileSizeBytes = file.length()
                     )
                 }
             }
         }
+
+    suspend fun compressToZip(
+        sourcePaths: List<String>,
+        outputDirPath: String,
+        archiveName: String,
+        onProgress: (OperationProgress) -> Unit = {}
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(sourcePaths.isNotEmpty()) { "未选择要压缩的项目" }
+            val cleanBase = validateEntryName(archiveName).getOrThrow()
+            val finalName = if (cleanBase.lowercase(Locale.ROOT).endsWith(".zip")) {
+                cleanBase
+            } else {
+                "$cleanBase.zip"
+            }
+            val outputDir = File(outputDirPath)
+            if (!outputDir.exists() && !outputDir.mkdirs()) {
+                throw IOException("无法创建目标目录：$outputDirPath")
+            }
+            if (!outputDir.isDirectory) {
+                throw IOException("目标路径不是文件夹：$outputDirPath")
+            }
+            val outputFile = File(outputDir, finalName)
+            if (outputFile.exists() || isSymlink(outputFile)) {
+                throw IOException("已存在同名文件：$finalName")
+            }
+
+            val sources = sourcePaths.map { File(it) }
+            val existingSources = sources.filter { it.exists() || isSymlink(it) }
+            if (existingSources.isEmpty()) {
+                throw IOException("所选文件不存在")
+            }
+
+            val totalBytes = existingSources.sumOf { calculateBytesSafe(it) }
+            val state = TransferCounters(
+                title = "正在压缩",
+                totalItems = existingSources.size,
+                totalBytes = totalBytes
+            )
+            val tempFile = generateUniqueFile(outputDir, ".$finalName.${System.currentTimeMillis()}.tmp")
+            val buffer = ByteArray(64 * 1024)
+            var lastEmit = 0L
+            val writtenNames = HashSet<String>()
+
+            suspend fun writeEntry(
+                zos: ZipOutputStream,
+                file: File,
+                entryPath: String
+            ) {
+                coroutineContext.ensureActive()
+                if (isSymlink(file)) return
+                if (isSameCanonicalPath(file, outputFile) || isSameCanonicalPath(file, tempFile)) return
+
+                val normalized = entryPath.replace('\\', '/').trimStart('/')
+                if (normalized.isEmpty()) return
+
+                if (file.isDirectory) {
+                    val dirEntryName = if (normalized.endsWith('/')) normalized else "$normalized/"
+                    val children = file.listFiles()
+                        ?: throw IOException("无权限读取目录：${file.name}")
+                    if (children.isEmpty()) {
+                        if (writtenNames.add(dirEntryName)) {
+                            val entry = ZipEntry(dirEntryName).apply {
+                                time = file.lastModified().coerceAtLeast(0L)
+                            }
+                            zos.putNextEntry(entry)
+                            zos.closeEntry()
+                        }
+                    } else {
+                        for (child in children) {
+                            coroutineContext.ensureActive()
+                            writeEntry(zos, child, "$normalized/${child.name}")
+                        }
+                    }
+                    return
+                }
+
+                if (!writtenNames.add(normalized)) return
+                val entry = ZipEntry(normalized).apply {
+                    time = file.lastModified().coerceAtLeast(0L)
+                }
+                zos.putNextEntry(entry)
+                FileInputStream(file).use { input ->
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val count = input.read(buffer)
+                        if (count <= 0) break
+                        zos.write(buffer, 0, count)
+                        state.bytesCopied += count
+                        val now = System.currentTimeMillis()
+                        if (now - lastEmit > 80L) {
+                            lastEmit = now
+                            onProgress(state.toProgress(file.name))
+                        }
+                    }
+                }
+                zos.closeEntry()
+            }
+
+            try {
+                ZipOutputStream(FileOutputStream(tempFile, false).buffered()).use { zos ->
+                    existingSources.forEachIndexed { index, source ->
+                        coroutineContext.ensureActive()
+                        state.completedItems = index
+                        onProgress(state.toProgress(source.name))
+                        writeEntry(zos, source, source.name)
+                    }
+                }
+                if (!tempFile.renameTo(outputFile)) {
+                    tempFile.copyTo(outputFile, overwrite = false)
+                    tempFile.delete()
+                }
+                state.completedItems = existingSources.size
+                onProgress(state.toProgress(finalName))
+                outputFile
+            } catch (t: Throwable) {
+                runCatching { tempFile.delete() }
+                throw t
+            }
+        }
+    }
+
+    suspend fun extractZip(
+        zipPath: String,
+        targetDirPath: String,
+        onConflict: suspend (ConflictPrompt) -> ConflictDecision?,
+        onProgress: (OperationProgress) -> Unit = {}
+    ): OperationSummary = withContext(Dispatchers.IO) {
+        val zipFile = File(zipPath)
+        if (!zipFile.exists() || zipFile.isDirectory) {
+            return@withContext OperationSummary(
+                succeeded = 0,
+                skipped = 0,
+                failed = 1,
+                errors = listOf("压缩包不存在或无法读取")
+            )
+        }
+        val targetDir = File(targetDirPath)
+        if (!targetDir.exists() && !targetDir.mkdirs()) {
+            return@withContext OperationSummary(
+                succeeded = 0,
+                skipped = 0,
+                failed = 1,
+                errors = listOf("无法创建目标目录：$targetDirPath")
+            )
+        }
+        if (!targetDir.isDirectory) {
+            return@withContext OperationSummary(
+                succeeded = 0,
+                skipped = 0,
+                failed = 1,
+                errors = listOf("目标路径不是文件夹：$targetDirPath")
+            )
+        }
+
+        val (zip, entries) = try {
+            openZipWithFallback(zipFile)
+        } catch (e: Exception) {
+            coroutineContext.ensureActive()
+            return@withContext OperationSummary(
+                succeeded = 0,
+                skipped = 0,
+                failed = 1,
+                errors = listOf(e.message ?: "无法打开压缩包")
+            )
+        }
+
+        val canonicalDir = runCatching { targetDir.canonicalPath }.getOrDefault(targetDir.absolutePath)
+        val canonicalPrefix = if (canonicalDir.endsWith(File.separator)) canonicalDir else canonicalDir + File.separator
+        val totalBytes = entries.sumOf { if (it.isDirectory) 0L else it.size.coerceAtLeast(0L) }
+        val state = TransferCounters(
+            title = "正在解压",
+            totalItems = entries.size,
+            totalBytes = totalBytes
+        )
+        var globalDecision: ConflictAction? = null
+        val buffer = ByteArray(64 * 1024)
+        var lastEmit = 0L
+
+        suspend fun resolveConflict(entryName: String, entrySize: Long, entryTime: Long, target: File): ConflictAction? {
+            globalDecision?.let { return it }
+            val decision = onConflict(
+                ConflictPrompt(
+                    fileName = entryName,
+                    isDirectory = false,
+                    isSameLocation = false,
+                    sourceSize = entrySize.coerceAtLeast(0L),
+                    sourceModified = entryTime.coerceAtLeast(0L),
+                    targetSize = target.length(),
+                    targetModified = target.lastModified(),
+                    mode = TransferMode.COPY
+                )
+            ) ?: return null
+            if (decision.applyToAll) {
+                globalDecision = decision.action
+            }
+            return decision.action
+        }
+
+        zip.use { openZip ->
+            for ((index, entry) in entries.withIndex()) {
+                coroutineContext.ensureActive()
+                state.completedItems = index
+                val rawName = entry.name
+                val cleanRelative = rawName.replace('\\', '/')
+                onProgress(state.toProgress(cleanRelative))
+
+                if (cleanRelative.contains('\u0000') ||
+                    cleanRelative.startsWith('/') ||
+                    Regex("^[A-Za-z]:").containsMatchIn(cleanRelative)
+                ) {
+                    state.failed++
+                    state.errors.add("$rawName: 非法路径，已跳过")
+                    continue
+                }
+
+                val candidate = File(targetDir, cleanRelative)
+                val canonicalTarget = runCatching { candidate.canonicalPath }.getOrDefault("")
+                val insideTarget = if (entry.isDirectory) {
+                    canonicalTarget == canonicalDir || canonicalTarget.startsWith(canonicalPrefix)
+                } else {
+                    canonicalTarget.startsWith(canonicalPrefix)
+                }
+                if (!insideTarget) {
+                    state.failed++
+                    state.errors.add("$rawName: 检测到越界路径，已阻止")
+                    continue
+                }
+
+                if (entry.isDirectory) {
+                    if (!candidate.exists() && !candidate.mkdirs()) {
+                        state.failed++
+                        state.errors.add("$rawName: 无法创建目录")
+                    } else if (candidate.exists() && !candidate.isDirectory) {
+                        state.failed++
+                        state.errors.add("$rawName: 目标存在同名文件")
+                    } else {
+                        state.succeeded++
+                    }
+                    continue
+                }
+
+                var actualTarget = candidate
+                if (actualTarget.exists() || isSymlink(actualTarget)) {
+                    if (actualTarget.isDirectory) {
+                        state.failed++
+                        state.errors.add("$rawName: 目标存在同名文件夹")
+                        continue
+                    }
+                    val action = resolveConflict(
+                        entryName = actualTarget.name,
+                        entrySize = entry.size,
+                        entryTime = entry.time,
+                        target = actualTarget
+                    )
+                    if (action == null) {
+                        state.errors.add("已取消解压")
+                        break
+                    }
+                    when (action) {
+                        ConflictAction.SKIP -> {
+                            state.skipped++
+                            continue
+                        }
+
+                        ConflictAction.RENAME -> {
+                            val parent = actualTarget.parentFile ?: targetDir
+                            actualTarget = generateUniqueFile(parent, actualTarget.name)
+                        }
+
+                        ConflictAction.OVERWRITE -> Unit
+                    }
+                }
+
+                val parentDir = actualTarget.parentFile
+                if (parentDir != null && !parentDir.exists() && !parentDir.mkdirs()) {
+                    state.failed++
+                    state.errors.add("$rawName: 无法创建父目录")
+                    continue
+                }
+                if (parentDir != null && !parentDir.isDirectory) {
+                    state.failed++
+                    state.errors.add("$rawName: 父路径是同名文件")
+                    continue
+                }
+
+                var createdTarget = false
+                try {
+                    createdTarget = !actualTarget.exists()
+                    openZip.getInputStream(entry).use { input ->
+                        FileOutputStream(actualTarget, false).use { output ->
+                            while (true) {
+                                coroutineContext.ensureActive()
+                                val count = input.read(buffer)
+                                if (count <= 0) break
+                                output.write(buffer, 0, count)
+                                state.bytesCopied += count
+                                val now = System.currentTimeMillis()
+                                if (now - lastEmit > 80L) {
+                                    lastEmit = now
+                                    onProgress(state.toProgress(actualTarget.name))
+                                }
+                            }
+                        }
+                    }
+                    if (entry.time > 0L) {
+                        runCatching { actualTarget.setLastModified(entry.time) }
+                    }
+                    state.succeeded++
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    if (createdTarget) runCatching { actualTarget.delete() }
+                    throw c
+                } catch (e: IOException) {
+                    if (createdTarget) runCatching { actualTarget.delete() }
+                    state.failed++
+                    val reason = if (e.message?.contains("encrypt", ignoreCase = true) == true) {
+                        "暂不支持加密压缩包"
+                    } else {
+                        e.message ?: "解压失败"
+                    }
+                    state.errors.add("${actualTarget.name}: $reason")
+                }
+            }
+        }
+
+        state.completedItems = entries.size
+        onProgress(state.toProgress(""))
+
+        OperationSummary(
+            succeeded = state.succeeded,
+            skipped = state.skipped,
+            failed = state.failed,
+            errors = state.errors
+        )
+    }
+
+    private suspend fun openZipWithFallback(file: File): Pair<ZipFile, List<ZipEntry>> {
+        val charsets = listOf(Charsets.UTF_8, Charset.forName("GBK"))
+        var lastError: Exception? = null
+        for (charset in charsets) {
+            var zip: ZipFile? = null
+            try {
+                zip = ZipFile(file, charset)
+                val list = mutableListOf<ZipEntry>()
+                val enumeration = zip.entries()
+                while (enumeration.hasMoreElements()) {
+                    coroutineContext.ensureActive()
+                    list.add(enumeration.nextElement())
+                }
+                return zip to list
+            } catch (e: IllegalArgumentException) {
+                runCatching { zip?.close() }
+                lastError = e
+            } catch (t: Throwable) {
+                runCatching { zip?.close() }
+                throw t
+            }
+        }
+        throw IOException("无法解析压缩包文件名编码", lastError)
+    }
 
     private suspend fun copyEntrySafe(
         source: File,
@@ -573,6 +929,27 @@ class FileRepository {
 
     companion object {
         private val ILLEGAL_CHARS = charArrayOf('/', '\u0000')
+
+        fun defaultArchiveName(items: List<FileItem>, parentDirPath: String): String {
+            return if (items.size == 1) {
+                val item = items.first()
+                if (item.isDirectory) {
+                    "${item.name}.zip"
+                } else {
+                    val base = item.name.substringBeforeLast('.').ifEmpty { item.name }
+                    "$base.zip"
+                }
+            } else {
+                val folderName = File(parentDirPath).name.takeIf { it.isNotBlank() && it != "/" } ?: "archive"
+                "$folderName.zip"
+            }
+        }
+
+        fun defaultExtractFolderName(archiveName: String): String {
+            val dotIndex = archiveName.lastIndexOf('.')
+            val base = if (dotIndex > 0) archiveName.substring(0, dotIndex) else "${archiveName}_extracted"
+            return base.ifBlank { "extracted" }
+        }
 
         fun validateEntryName(rawName: String): Result<String> {
             val name = rawName.trim()

@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -615,6 +616,7 @@ fun ArchivePreviewDialog(
     isLoading: Boolean,
     error: String?,
     onDismiss: () -> Unit,
+    onExtract: () -> Unit,
     onShare: () -> Unit,
     onOpenWithSystem: () -> Unit
 ) {
@@ -644,7 +646,16 @@ fun ArchivePreviewDialog(
                     subtitle = subtitle,
                     onDismiss = onDismiss,
                     onShare = onShare,
-                    onOpenWithSystem = onOpenWithSystem
+                    onOpenWithSystem = onOpenWithSystem,
+                    extraAction = {
+                        IconButton(onClick = onExtract) {
+                            Icon(
+                                imageVector = Icons.Rounded.Unarchive,
+                                contentDescription = "解压",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
                 )
                 HorizontalDivider()
 

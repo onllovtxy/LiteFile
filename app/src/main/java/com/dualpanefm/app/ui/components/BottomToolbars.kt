@@ -234,9 +234,12 @@ fun NormalBottomToolbar(
 fun SelectionBottomToolbar(
     activeSide: PaneSide,
     selectedCount: Int,
+    canExtractSingle: Boolean,
     onTransfer: (TransferMode) -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
+    onCompress: () -> Unit,
+    onExtract: () -> Unit,
     onSelectAll: () -> Unit,
     onInvertSelection: () -> Unit,
     onShare: () -> Unit,
@@ -313,6 +316,22 @@ fun SelectionBottomToolbar(
                             onInvertSelection()
                         }
                     )
+                    DropdownMenuItem(
+                        text = { Text("压缩为 ZIP") },
+                        onClick = {
+                            showMoreMenu = false
+                            onCompress()
+                        }
+                    )
+                    if (canExtractSingle) {
+                        DropdownMenuItem(
+                            text = { Text("解压") },
+                            onClick = {
+                                showMoreMenu = false
+                                onExtract()
+                            }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("分享选中文件") },
                         onClick = {

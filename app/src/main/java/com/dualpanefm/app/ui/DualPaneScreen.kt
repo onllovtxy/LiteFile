@@ -64,6 +64,8 @@ import com.dualpanefm.app.ui.components.ArchivePreviewDialog
 import com.dualpanefm.app.ui.components.AudioPreviewDialog
 import com.dualpanefm.app.ui.components.ConflictDialog
 import com.dualpanefm.app.ui.components.DeleteConfirmDialog
+import com.dualpanefm.app.ui.components.ExtractDestination
+import com.dualpanefm.app.ui.components.ExtractDialog
 import com.dualpanefm.app.ui.components.FilePane
 import com.dualpanefm.app.ui.components.ImageViewerDialog
 import com.dualpanefm.app.ui.components.ItemActionsDialog
@@ -359,9 +361,11 @@ fun DualPaneScreen(viewModel: MainViewModel) {
                 // Context-aware bottom toolbar
                 val activePane = state.activePane
                 if (activePane.isSelectionMode) {
+                    val singleSelected = activePane.selectedItems.singleOrNull()
                     SelectionBottomToolbar(
                         activeSide = state.activeSide,
                         selectedCount = activePane.selectedPaths.size,
+                        canExtractSingle = singleSelected?.isArchivePreviewable == true,
                         onTransfer = { mode ->
                             viewModel.transferToOpposite(
                                 sourceSide = state.activeSide,
@@ -370,11 +374,18 @@ fun DualPaneScreen(viewModel: MainViewModel) {
                             )
                         },
                         onRename = {
-                            val single = activePane.selectedItems.singleOrNull() ?: return@SelectionBottomToolbar
+                            val single = singleSelected ?: return@SelectionBottomToolbar
                             viewModel.showRenameDialog(state.activeSide, single)
                         },
                         onDelete = {
                             viewModel.showDeleteDialog(state.activeSide, activePane.selectedItems)
+                        },
+                        onCompress = {
+                            viewModel.showCompressDialog(state.activeSide, activePane.selectedItems)
+                        },
+                        onExtract = {
+                            val single = singleSelected ?: return@SelectionBottomToolbar
+                            viewModel.showExtractDialog(state.activeSide, single)
                         },
                         onSelectAll = { viewModel.selectAll(state.activeSide) },
                         onInvertSelection = { viewModel.invertSelection(state.activeSide) },
@@ -421,6 +432,8 @@ fun DualPaneScreen(viewModel: MainViewModel) {
                     viewModel.dismissDialog()
                     viewModel.toggleItemSelection(dialog.side, dialog.item)
                 },
+                onCompress = { viewModel.showCompressDialog(dialog.side, listOf(dialog.item)) },
+                onExtract = { viewModel.showExtractDialog(dialog.side, dialog.item) },
                 onOpenWithSystem = {
                     viewModel.dismissDialog()
                     openWithSystem(dialog.item.toFile())
@@ -461,6 +474,45 @@ fun DualPaneScreen(viewModel: MainViewModel) {
                 items = dialog.items,
                 onDismiss = viewModel::dismissDialog,
                 onConfirm = { viewModel.deleteEntries(dialog.side, dialog.items) }
+            )
+        }
+
+        is ActiveDialog.Compress -> {
+            TextInputDialog(
+                title = "压缩为 ZIP（${dialog.items.size} 项）",
+                initialValue = dialog.defaultName,
+                placeholder = "请输入压缩包文件名，例如 archive.zip",
+                confirmLabel = "压缩",
+                onDismiss = viewModel::dismissDialog,
+                onConfirm = { name -> viewModel.compressEntries(dialog.side, dialog.items, name) }
+            )
+        }
+
+        is ActiveDialog.Extract -> {
+            val oppositePath = if (dialog.side == PaneSide.LEFT) {
+                state.rightPane.currentPath
+            } else {
+                state.leftPane.currentPath
+            }
+            val currentDir = dialog.item.toFile().parent ?: if (dialog.side == PaneSide.LEFT) {
+                state.leftPane.currentPath
+            } else {
+                state.rightPane.currentPath
+            }
+            ExtractDialog(
+                side = dialog.side,
+                item = dialog.item,
+                folderName = dialog.folderName,
+                oppositePath = oppositePath,
+                onDismiss = viewModel::dismissDialog,
+                onExtract = { destination ->
+                    val targetDir = when (destination) {
+                        ExtractDestination.SUBFOLDER -> File(currentDir, dialog.folderName).absolutePath
+                        ExtractDestination.CURRENT_DIR -> currentDir
+                        ExtractDestination.OPPOSITE_DIR -> oppositePath
+                    }
+                    viewModel.extractArchive(dialog.side, dialog.item, targetDir)
+                }
             )
         }
 
@@ -549,6 +601,7 @@ fun DualPaneScreen(viewModel: MainViewModel) {
                 isLoading = dialog.isLoading,
                 error = dialog.error,
                 onDismiss = viewModel::dismissDialog,
+                onExtract = { viewModel.showExtractDialog(state.activeSide, dialog.item) },
                 onShare = { shareFiles(listOf(dialog.item.toFile())) },
                 onOpenWithSystem = { openWithSystem(dialog.item.toFile()) }
             )

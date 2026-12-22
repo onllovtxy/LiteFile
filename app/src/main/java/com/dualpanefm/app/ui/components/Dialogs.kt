@@ -22,8 +22,10 @@ import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -73,6 +75,8 @@ fun ItemActionsDialog(
     onRename: () -> Unit,
     onDelete: () -> Unit,
     onToggleSelect: () -> Unit,
+    onCompress: () -> Unit,
+    onExtract: () -> Unit,
     onOpenWithSystem: () -> Unit,
     onPreview: () -> Unit,
     onShare: () -> Unit,
@@ -107,6 +111,10 @@ fun ItemActionsDialog(
                 ActionMenuRow(Icons.Rounded.DriveFileRenameOutline, "重命名", MaterialTheme.colorScheme.onSurface, onRename)
                 ActionMenuRow(Icons.Rounded.Delete, "删除", MaterialTheme.colorScheme.error, onDelete)
                 ActionMenuRow(Icons.Rounded.CheckBox, "多选 / 取消选中", MaterialTheme.colorScheme.onSurface, onToggleSelect)
+                ActionMenuRow(Icons.Rounded.FolderZip, "压缩为 ZIP", MaterialTheme.colorScheme.onSurface, onCompress)
+                if (item.isArchivePreviewable) {
+                    ActionMenuRow(Icons.Rounded.Unarchive, "解压", MaterialTheme.colorScheme.onSurface, onExtract)
+                }
                 if (!item.isDirectory) {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     if (item.isPreviewable) {
@@ -538,4 +546,101 @@ private fun ConflictOptionRow(label: String, onClick: () -> Unit) {
             .clickable(onClick = onClick)
             .padding(vertical = 8.dp, horizontal = 4.dp)
     )
+}
+
+enum class ExtractDestination {
+    SUBFOLDER,
+    CURRENT_DIR,
+    OPPOSITE_DIR
+}
+
+@Composable
+fun ExtractDialog(
+    side: PaneSide,
+    item: FileItem,
+    folderName: String,
+    oppositePath: String,
+    onDismiss: () -> Unit,
+    onExtract: (ExtractDestination) -> Unit
+) {
+    val oppositeLabel = side.opposite().label
+    val oppositeDisplay = StorageHelper.formatDisplayPath(oppositePath)
+    var selected by remember { mutableStateOf(ExtractDestination.SUBFOLDER) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(14.dp),
+        title = {
+            Column {
+                Text(text = "解压文件", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = item.name,
+                    fontSize = 11.5.sp,
+                    color = LocalPaneColors.current.subtleText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            Column {
+                ExtractOptionRow(
+                    title = "解压到同名文件夹",
+                    subtitle = "$folderName/",
+                    selected = selected == ExtractDestination.SUBFOLDER,
+                    onClick = { selected = ExtractDestination.SUBFOLDER }
+                )
+                ExtractOptionRow(
+                    title = "解压到当前目录",
+                    subtitle = StorageHelper.formatDisplayPath(item.toFile().parent ?: ""),
+                    selected = selected == ExtractDestination.CURRENT_DIR,
+                    onClick = { selected = ExtractDestination.CURRENT_DIR }
+                )
+                ExtractOptionRow(
+                    title = "解压到${oppositeLabel}目录",
+                    subtitle = oppositeDisplay,
+                    selected = selected == ExtractDestination.OPPOSITE_DIR,
+                    onClick = { selected = ExtractDestination.OPPOSITE_DIR }
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+        confirmButton = {
+            TextButton(onClick = { onExtract(selected) }) { Text("解压") }
+        }
+    )
+}
+
+@Composable
+private fun ExtractOptionRow(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp)
+    ) {
+        RadioButton(selected = selected, onClick = onClick)
+        Spacer(modifier = Modifier.width(6.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, fontSize = 13.5.sp, color = MaterialTheme.colorScheme.onSurface)
+            if (subtitle.isNotEmpty()) {
+                Text(
+                    text = subtitle,
+                    fontSize = 11.sp,
+                    color = LocalPaneColors.current.subtleText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
 }

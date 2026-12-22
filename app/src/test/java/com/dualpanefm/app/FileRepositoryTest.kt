@@ -195,4 +195,79 @@ class FileRepositoryTest {
         val next = FileRepository.generateUniqueFile(leftDir, "photo.jpg")
         assertEquals("photo (2).jpg", next.name)
     }
+
+    @Test
+    fun compressAndExtractRoundTripPreservesTreeAndEmptyDirs() = runBlocking {
+        val docs = File(leftDir, "docs").apply { mkdirs() }
+        File(docs, "笔记.txt").writeText("中文内容")
+        File(docs, "empty").mkdirs()
+        val standalone = File(leftDir, "root.log").apply { writeText("ok") }
+
+        val zip = repo.compressToZip(
+            sourcePaths = listOf(docs.path, standalone.path),
+            outputDirPath = rightDir.path,
+            archiveName = "bundle"
+        ).getOrThrow()
+        assertEquals("bundle.zip", zip.name)
+        assertTrue(zip.exists())
+
+        val listing = repo.listZipEntries(zip.path).getOrThrow()
+        assertTrue(listing.entries.any { it.name == "docs/笔记.txt" && !it.isDirectory })
+        assertTrue(listing.entries.any { it.name == "docs/empty/" && it.isDirectory })
+        assertTrue(listing.entries.any { it.name == "root.log" && !it.isDirectory })
+
+        val outDir = File(tempRoot, "extracted")
+        val summary = repo.extractZip(
+            zipPath = zip.path,
+            targetDirPath = outDir.path,
+            onConflict = { null }
+        )
+        assertEquals(0, summary.failed)
+        assertEquals("中文内容", File(outDir, "docs/笔记.txt").readText())
+        assertTrue(File(outDir, "docs/empty").isDirectory)
+        assertEquals("ok", File(outDir, "root.log").readText())
+    }
+
+    @Test
+    fun compressRejectsExistingTargetFile() = runBlocking {
+        val src = File(leftDir, "a.txt").apply { writeText("hello") }
+        File(leftDir, "a.zip").writeText("existing")
+
+        val result = repo.compressToZip(listOf(src.path), leftDir.path, "a.zip")
+        assertTrue(result.isFailure)
+        assertEquals("existing", File(leftDir, "a.zip").readText())
+    }
+
+    @Test
+    fun extractBlocksZipSlipAndHandlesConflicts() = runBlocking {
+        val evilZip = File(leftDir, "evil.zip")
+        ZipOutputStream(evilZip.outputStream()).use { zos ->
+            zos.putNextEntry(ZipEntry("../escaped.txt"))
+            zos.write("bad".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("safe.txt"))
+            zos.write("new-data".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+
+        val outDir = File(tempRoot, "safe_out").apply { mkdirs() }
+        val existing = File(outDir, "safe.txt").apply { writeText("old-data") }
+
+        val skipSummary = repo.extractZip(evilZip.path, outDir.path, { ConflictDecision(ConflictAction.SKIP, false) })
+        assertEquals(1, skipSummary.failed)
+        assertEquals(1, skipSummary.skipped)
+        assertFalse(File(tempRoot, "escaped.txt").exists())
+        assertEquals("old-data", existing.readText())
+
+        val renameSummary = repo.extractZip(evilZip.path, outDir.path, { ConflictDecision(ConflictAction.RENAME, false) })
+        assertEquals(1, renameSummary.failed)
+        assertEquals(1, renameSummary.succeeded)
+        assertEquals("new-data", File(outDir, "safe (1).txt").readText())
+        assertEquals("old-data", existing.readText())
+
+        val overwriteSummary = repo.extractZip(evilZip.path, outDir.path, { ConflictDecision(ConflictAction.OVERWRITE, false) })
+        assertEquals(1, overwriteSummary.failed)
+        assertEquals(1, overwriteSummary.succeeded)
+        assertEquals("new-data", existing.readText())
+    }
 }

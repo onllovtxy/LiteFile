@@ -38,6 +38,8 @@ sealed interface ActiveDialog {
     data class CreateEntry(val side: PaneSide, val isFolder: Boolean) : ActiveDialog
     data class RenameEntry(val side: PaneSide, val item: FileItem) : ActiveDialog
     data class DeleteConfirm(val side: PaneSide, val items: List<FileItem>) : ActiveDialog
+    data class Compress(val side: PaneSide, val items: List<FileItem>, val defaultName: String) : ActiveDialog
+    data class Extract(val side: PaneSide, val item: FileItem, val folderName: String) : ActiveDialog
     data class PathJump(val side: PaneSide, val initialPath: String) : ActiveDialog
     data class SortOptions(val currentField: SortField, val currentOrder: SortOrder) : ActiveDialog
     data class Properties(val info: PropertiesInfo?, val isLoading: Boolean, val error: String? = null) : ActiveDialog
@@ -259,6 +261,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(activeDialog = ActiveDialog.DeleteConfirm(side, items)) }
     }
 
+    fun showCompressDialog(side: PaneSide, items: List<FileItem>) {
+        if (items.isEmpty()) return
+        setActiveSide(side)
+        val defaultName = FileRepository.defaultArchiveName(items, paneState(side).currentPath)
+        _uiState.update { it.copy(activeDialog = ActiveDialog.Compress(side, items, defaultName)) }
+    }
+
+    fun showExtractDialog(side: PaneSide, item: FileItem) {
+        if (!item.isArchivePreviewable) return
+        setActiveSide(side)
+        val folderName = FileRepository.defaultExtractFolderName(item.name)
+        _uiState.update { it.copy(activeDialog = ActiveDialog.Extract(side, item, folderName)) }
+    }
+
     fun showPathJumpDialog(side: PaneSide) {
         setActiveSide(side)
         val current = paneState(side).currentPath
@@ -407,6 +423,95 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 emitMessage(msg)
             } catch (_: CancellationException) {
                 emitMessage("已取消${mode.label}")
+            } finally {
+                conflictDeferred?.complete(null)
+                conflictDeferred = null
+                _uiState.update {
+                    it.copy(
+                        operationProgress = null,
+                        conflictPrompt = null
+                    )
+                }
+                refreshBoth()
+            }
+        }
+    }
+
+    fun compressEntries(side: PaneSide, items: List<FileItem>, rawArchiveName: String) {
+        if (items.isEmpty()) return
+        if (operationJob?.isActive == true) {
+            emitMessage("已有文件操作正在进行")
+            return
+        }
+        val cleanBase = FileRepository.validateEntryName(rawArchiveName).getOrElse { err ->
+            emitMessage(err.message ?: "文件名无效")
+            return
+        }
+        val finalName = if (cleanBase.lowercase(java.util.Locale.ROOT).endsWith(".zip")) {
+            cleanBase
+        } else {
+            "$cleanBase.zip"
+        }
+        val outputDirPath = paneState(side).currentPath
+        if (File(outputDirPath, finalName).exists()) {
+            emitMessage("已存在同名文件：$finalName")
+            return
+        }
+        dismissDialog()
+        operationJob = viewModelScope.launch {
+            try {
+                repository.compressToZip(
+                    sourcePaths = items.map { it.path },
+                    outputDirPath = outputDirPath,
+                    archiveName = finalName,
+                    onProgress = { progress ->
+                        _uiState.update { it.copy(operationProgress = progress) }
+                    }
+                ).onSuccess { zipFile ->
+                    clearSelection(side)
+                    emitMessage("已压缩：${zipFile.name}")
+                }.onFailure { err ->
+                    emitMessage(err.message ?: "压缩失败")
+                }
+            } catch (_: CancellationException) {
+                emitMessage("已取消压缩")
+            } finally {
+                _uiState.update { it.copy(operationProgress = null) }
+                refreshBoth()
+            }
+        }
+    }
+
+    fun extractArchive(side: PaneSide, item: FileItem, targetDirPath: String) {
+        dismissDialog()
+        if (operationJob?.isActive == true) {
+            emitMessage("已有文件操作正在进行")
+            return
+        }
+        operationJob = viewModelScope.launch {
+            try {
+                val summary = repository.extractZip(
+                    zipPath = item.path,
+                    targetDirPath = targetDirPath,
+                    onConflict = { prompt -> askConflictDecision(prompt) },
+                    onProgress = { progress ->
+                        _uiState.update { it.copy(operationProgress = progress) }
+                    }
+                )
+                clearSelection(side)
+                val msg = buildString {
+                    append("解压完成：成功 ${summary.succeeded} 项")
+                    if (summary.skipped > 0) append("，跳过 ${summary.skipped} 项")
+                    if (summary.failed > 0) {
+                        append("，失败 ${summary.failed} 项")
+                        summary.errors.firstOrNull()?.let { append("（$it）") }
+                    } else if (summary.errors.isNotEmpty()) {
+                        append("（${summary.errors.first()}）")
+                    }
+                }
+                emitMessage(msg)
+            } catch (_: CancellationException) {
+                emitMessage("已取消解压")
             } finally {
                 conflictDeferred?.complete(null)
                 conflictDeferred = null
