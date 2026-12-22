@@ -165,28 +165,15 @@ fun DualPaneScreen(viewModel: MainViewModel) {
                 .navigationBarsPadding()
                 .imePadding()
         ) {
-            // Compact top bar with centered active path/stats and overflow menu
+            // Compact top bar with full-width active path/stats and overflow menu
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
                     .background(paneColors.topBarBg)
-                    .padding(horizontal = 8.dp)
+                    .padding(horizontal = 10.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.FolderCopy,
-                    contentDescription = null,
-                    tint = paneColors.topBarContent,
-                    modifier = Modifier.size(17.dp)
-                )
-                Spacer(modifier = Modifier.width(5.dp))
-                Text(
-                    text = "LiteFile",
-                    color = paneColors.topBarContent,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
                 if (state.hasStoragePermission) {
                     val activePane = state.activePane
                     val topPath = if (activePane.currentPath.endsWith('/')) {
@@ -210,7 +197,6 @@ fun DualPaneScreen(viewModel: MainViewModel) {
                     }
                     var showTopMenu by remember { mutableStateOf(false) }
 
-                    Spacer(modifier = Modifier.width(10.dp))
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -221,8 +207,8 @@ fun DualPaneScreen(viewModel: MainViewModel) {
                         Text(
                             text = topPath,
                             color = paneColors.topBarContent,
-                            fontSize = 12.5.sp,
-                            lineHeight = 15.sp,
+                            fontSize = 13.sp,
+                            lineHeight = 16.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.StartEllipsis
@@ -231,13 +217,13 @@ fun DualPaneScreen(viewModel: MainViewModel) {
                         Text(
                             text = topMeta,
                             color = paneColors.subtleText,
-                            fontSize = 9.5.sp,
-                            lineHeight = 11.5.sp,
+                            fontSize = 10.sp,
+                            lineHeight = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Spacer(modifier = Modifier.width(2.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Box {
                         IconButton(
                             onClick = { showTopMenu = true },
@@ -285,6 +271,19 @@ fun DualPaneScreen(viewModel: MainViewModel) {
                         }
                     }
                 } else {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderCopy,
+                        contentDescription = null,
+                        tint = paneColors.topBarContent,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = "LiteFile",
+                        color = paneColors.topBarContent,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                     Spacer(modifier = Modifier.weight(1f))
                 }
             }
