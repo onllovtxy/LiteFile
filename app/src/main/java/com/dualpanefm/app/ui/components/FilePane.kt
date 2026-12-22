@@ -65,7 +65,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.offset
 import com.dualpanefm.app.data.StorageHelper
-import com.dualpanefm.app.model.FileFormatters
 import com.dualpanefm.app.model.FileItem
 import com.dualpanefm.app.model.PaneState
 import com.dualpanefm.app.ui.theme.LocalPaneColors
@@ -79,11 +78,10 @@ fun FilePane(
     state: PaneState,
     isActive: Boolean,
     onActivate: () -> Unit,
-    onHeaderClick: () -> Unit,
     onParentClick: () -> Unit,
     onItemClick: (FileItem) -> Unit,
     onItemLongClick: (FileItem) -> Unit,
-    onItemIconClick: (FileItem) -> Unit,
+    onToggleSelect: (FileItem) -> Unit,
     onFilterChange: (String) -> Unit,
     onFilterClose: () -> Unit,
     onGoRoot: () -> Unit,
@@ -91,7 +89,6 @@ fun FilePane(
 ) {
     val paneColors = LocalPaneColors.current
     val listState = rememberLazyListState()
-    val displayPath = StorageHelper.formatDisplayPath(state.currentPath)
     val isAtRoot = StorageHelper.isAtStorageRoot(state.currentPath)
 
     // Scroll back to top cleanly when switching directory
@@ -105,80 +102,15 @@ fun FilePane(
             .background(if (isActive) paneColors.paneBg else paneColors.inactivePaneBg)
             .clickable(interactionSource = null, indication = null, onClick = onActivate)
     ) {
-        // Active pane top accent bar (MT / NP Manager signature cue)
+        // Active pane top indicator line
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(2.5.dp)
+                .height(2.dp)
                 .background(
                     if (isActive) paneColors.activeIndicator else paneColors.inactiveIndicator
                 )
         )
-
-        // Pane path header
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    if (isActive) paneColors.activeHeaderBg else paneColors.inactiveHeaderBg
-                )
-                .clickable {
-                    onActivate()
-                    onHeaderClick()
-                }
-                .padding(horizontal = 7.dp, vertical = 5.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = displayPath,
-                    color = if (isActive) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                    fontSize = 11.5.sp,
-                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            Spacer(modifier = Modifier.height(1.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                val statsText = if (state.isSelectionMode) {
-                    "已选 ${state.selectedPaths.size} 项"
-                } else {
-                    "夹:${state.folderCount} 文:${state.fileCount}"
-                }
-                Text(
-                    text = statsText,
-                    color = if (state.isSelectionMode) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        paneColors.subtleText
-                    },
-                    fontSize = 9.5.sp,
-                    fontWeight = if (state.isSelectionMode) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (state.freeSpaceText.isNotEmpty()) {
-                    Text(
-                        text = state.freeSpaceText,
-                        color = paneColors.subtleText,
-                        fontSize = 9.sp,
-                        maxLines = 1
-                    )
-                }
-            }
-        }
 
         // Inline quick filter bar
         if (state.isFilterVisible) {
@@ -239,7 +171,7 @@ fun FilePane(
                 color = MaterialTheme.colorScheme.primary,
                 trackColor = paneColors.hairline
             )
-        } else {
+        } else if (state.isFilterVisible) {
             HorizontalDivider(thickness = 0.5.dp, color = paneColors.paneDivider)
         }
 
@@ -284,7 +216,7 @@ fun FilePane(
                                 isPaneActive = isActive,
                                 onClick = { onItemClick(item) },
                                 onLongClick = { onItemLongClick(item) },
-                                onIconClick = { onItemIconClick(item) }
+                                onToggleSelect = { onToggleSelect(item) }
                             )
                             HorizontalDivider(thickness = 0.5.dp, color = paneColors.hairline)
                         }
@@ -297,20 +229,19 @@ fun FilePane(
 
 @Composable
 private fun ParentDirRow(onClick: () -> Unit) {
-    val paneColors = LocalPaneColors.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .height(46.dp)
+            .height(42.dp)
             .clickable(onClick = onClick)
-            .padding(start = 6.5.dp, end = 6.dp)
+            .padding(start = 8.5.dp, end = 6.dp)
     ) {
         Box(
             modifier = Modifier
                 .size(26.dp)
                 .background(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f),
                     shape = RoundedCornerShape(6.dp)
                 ),
             contentAlignment = Alignment.Center
@@ -318,28 +249,18 @@ private fun ParentDirRow(onClick: () -> Unit) {
             Icon(
                 imageVector = Icons.Rounded.DriveFolderUpload,
                 contentDescription = "返回上级",
-                tint = MaterialTheme.colorScheme.primary,
+                tint = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.size(16.dp)
             )
         }
-        Spacer(modifier = Modifier.width(6.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "..",
-                color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 13.sp,
-                lineHeight = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
-            )
-            Text(
-                text = "返回上级目录",
-                color = paneColors.subtleText,
-                fontSize = 9.5.sp,
-                lineHeight = 11.sp,
-                maxLines = 1
-            )
-        }
+        Spacer(modifier = Modifier.width(7.dp))
+        Text(
+            text = "..",
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
     }
 }
 
@@ -351,7 +272,7 @@ private fun FileRow(
     isPaneActive: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onIconClick: () -> Unit
+    onToggleSelect: () -> Unit
 ) {
     val paneColors = LocalPaneColors.current
     val density = LocalDensity.current
@@ -371,25 +292,12 @@ private fun FileRow(
         else -> paneColors.inactivePaneBg
     }
 
-    val metaText = buildString {
-        if (item.isDirectory) {
-            if (item.childCount != null) append("${item.childCount} 项") else append("目录")
-        } else {
-            append(FileFormatters.formatSize(item.size))
-        }
-        val dateStr = FileFormatters.formatCompactDate(item.lastModified)
-        if (dateStr.isNotEmpty()) {
-            append(" · ")
-            append(dateStr)
-        }
-    }
-
     val currentOffset = offsetX.value
     val revealProgress = (abs(currentOffset) / triggerPx).coerceIn(0f, 1f)
     val backdropColor = if (selected) {
         MaterialTheme.colorScheme.surfaceVariant
     } else {
-        MaterialTheme.colorScheme.primaryContainer
+        paneColors.selectedRowBg
     }
 
     val draggableState = rememberDraggableState { delta ->
@@ -420,7 +328,7 @@ private fun FileRow(
                     rawDragPx = 0f
                     armed = false
                     if (shouldToggle) {
-                        onIconClick()
+                        onToggleSelect()
                     }
                     scope.launch {
                         offsetX.animateTo(
@@ -445,7 +353,7 @@ private fun FileRow(
                     onClick = onClick,
                     onLongClick = onLongClick
                 )
-                .padding(end = 5.dp)
+                .padding(end = 6.dp)
         ) {
             // Left selection accent stripe
             Box(
@@ -457,45 +365,27 @@ private fun FileRow(
                     )
             )
 
-            // Icon tap target directly toggles multi-selection (no checkbox shown)
             Box(
                 modifier = Modifier
-                    .clickable(onClick = onIconClick)
-                    .padding(start = 4.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
+                    .padding(start = 6.dp, end = 7.dp, top = 8.dp, bottom = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
                 FileTypeBadge(item = item)
             }
 
-            Column(
+            Text(
+                text = if (item.isSymlink) "${item.name} ↗" else item.name,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 12.5.sp,
+                lineHeight = 16.sp,
+                fontWeight = if (selected || item.isDirectory) FontWeight.Medium else FontWeight.Normal,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .weight(1f)
-                    .padding(vertical = 5.dp)
-                    .alpha(if (item.isHidden) 0.72f else 1f)
-            ) {
-                Text(
-                    text = if (item.isSymlink) "${item.name} ↗" else item.name,
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                    fontSize = 12.sp,
-                    lineHeight = 14.sp,
-                    fontWeight = if (selected || item.isDirectory) FontWeight.Medium else FontWeight.Normal,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(1.dp))
-                Text(
-                    text = metaText,
-                    color = paneColors.subtleText,
-                    fontSize = 9.5.sp,
-                    lineHeight = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+                    .padding(vertical = 8.dp)
+                    .alpha(if (item.isHidden) 0.68f else 1f)
+            )
         }
     }
 }

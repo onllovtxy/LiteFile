@@ -266,10 +266,10 @@ fun PdfPreviewDialog(
         Surface(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF1F242B))
+                .background(Color(0xFF121212))
                 .statusBarsPadding()
                 .navigationBarsPadding(),
-            color = Color(0xFF1F242B)
+            color = Color(0xFF121212)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 PreviewHeaderBar(
@@ -372,7 +372,7 @@ private fun PdfPageCard(session: PdfSession, pageIndex: Int, totalPages: Int) {
         }
         Text(
             text = "${pageIndex + 1} / $totalPages",
-            color = Color(0xFF64748B),
+            color = Color(0xFF666666),
             fontSize = 10.sp,
             modifier = Modifier
                 .align(Alignment.End)
@@ -470,7 +470,7 @@ fun AudioPreviewDialog(
                             modifier = Modifier
                                 .size(64.dp)
                                 .background(
-                                    color = Color(0xFFDB2777).copy(alpha = 0.14f),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
                                     shape = RoundedCornerShape(16.dp)
                                 ),
                             contentAlignment = Alignment.Center
@@ -478,7 +478,7 @@ fun AudioPreviewDialog(
                             Icon(
                                 imageVector = Icons.Rounded.AudioFile,
                                 contentDescription = null,
-                                tint = Color(0xFFDB2777),
+                                tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(34.dp)
                             )
                         }
@@ -667,7 +667,7 @@ fun ArchivePreviewDialog(
                                     Icon(
                                         imageVector = if (entry.isDirectory) Icons.Rounded.Folder else Icons.AutoMirrored.Rounded.InsertDriveFile,
                                         contentDescription = null,
-                                        tint = if (entry.isDirectory) Color(0xFFD97706) else LocalPaneColors.current.subtleText,
+                                        tint = if (entry.isDirectory) MaterialTheme.colorScheme.onSurface else LocalPaneColors.current.subtleText,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
@@ -706,14 +706,14 @@ private fun PreviewLoadingState(label: String, dark: Boolean = false) {
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         CircularProgressIndicator(
-            color = if (dark) Color(0xFF2DD4BF) else MaterialTheme.colorScheme.primary,
+            color = if (dark) Color(0xFFFFFFFF) else MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(28.dp)
         )
         Spacer(modifier = Modifier.height(10.dp))
         Text(
             text = label,
             fontSize = 13.sp,
-            color = if (dark) Color(0xFFCBD5E1) else LocalPaneColors.current.subtleText
+            color = if (dark) Color(0xFFCCCCCC) else LocalPaneColors.current.subtleText
         )
     }
 }
@@ -730,7 +730,7 @@ private fun PreviewErrorState(message: String, dark: Boolean = false) {
         Text(
             text = message,
             fontSize = 13.sp,
-            color = if (dark) Color(0xFFCBD5E1) else LocalPaneColors.current.subtleText
+            color = if (dark) Color(0xFFCCCCCC) else LocalPaneColors.current.subtleText
         )
     }
 }

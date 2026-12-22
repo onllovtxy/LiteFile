@@ -127,7 +127,7 @@ fun ImageViewerDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF0B0E11))
+                .background(Color(0xFF000000))
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
@@ -163,7 +163,7 @@ fun ImageViewerDialog(
                 when {
                     isLoading -> {
                         CircularProgressIndicator(
-                            color = Color(0xFF2DD4BF),
+                            color = Color(0xFFFFFFFF),
                             modifier = Modifier.size(32.dp)
                         )
                     }
@@ -177,12 +177,12 @@ fun ImageViewerDialog(
                             Icon(
                                 imageVector = Icons.Rounded.BrokenImage,
                                 contentDescription = null,
-                                tint = Color(0xFF94A3B8),
+                                tint = Color(0xFF999999),
                                 modifier = Modifier.size(40.dp)
                             )
                             Text(
                                 text = errorMessage ?: "无法预览该图片",
-                                color = Color(0xFFCBD5E1),
+                                color = Color(0xFFCCCCCC),
                                 fontSize = 13.5.sp
                             )
                         }

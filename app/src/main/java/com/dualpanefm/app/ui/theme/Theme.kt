@@ -33,73 +33,105 @@ data class PaneColors(
 )
 
 private val LightPaneColors = PaneColors(
-    activeHeaderBg = Color(0xFFE6F4F1),
-    inactiveHeaderBg = Color(0xFFF1F5F9),
-    activeIndicator = Color(0xFF0D9488),
-    inactiveIndicator = Color(0xFFCBD5E1),
+    activeHeaderBg = Color(0xFFEEEEEE),
+    inactiveHeaderBg = Color(0xFFFAFAFA),
+    activeIndicator = Color(0xFF111111),
+    inactiveIndicator = Color(0xFFDCDCDC),
     paneBg = Color(0xFFFFFFFF),
-    inactivePaneBg = Color(0xFFFAFAFC),
-    selectedRowBg = Color(0xFFCCFBF1),
-    hairline = Color(0xFFEAECEF),
-    paneDivider = Color(0xFFCBD5E1),
-    toolbarBg = Color(0xFFF8FAFC),
-    subtleText = Color(0xFF64748B),
-    topBarBg = Color(0xFF0F766E),
-    topBarContent = Color(0xFFFFFFFF)
+    inactivePaneBg = Color(0xFFF5F5F5),
+    selectedRowBg = Color(0xFFDCDCDC),
+    hairline = Color(0xFFE6E6E6),
+    paneDivider = Color(0xFFCCCCCC),
+    toolbarBg = Color(0xFFFFFFFF),
+    subtleText = Color(0xFF666666),
+    topBarBg = Color(0xFFFFFFFF),
+    topBarContent = Color(0xFF111111)
 )
 
 private val DarkPaneColors = PaneColors(
-    activeHeaderBg = Color(0xFF132E2B),
-    inactiveHeaderBg = Color(0xFF1B1F24),
-    activeIndicator = Color(0xFF2DD4BF),
-    inactiveIndicator = Color(0xFF334155),
-    paneBg = Color(0xFF111418),
-    inactivePaneBg = Color(0xFF0E1115),
-    selectedRowBg = Color(0xFF154743),
-    hairline = Color(0xFF1F262E),
-    paneDivider = Color(0xFF2D3748),
-    toolbarBg = Color(0xFF161B22),
-    subtleText = Color(0xFF94A3B8),
-    topBarBg = Color(0xFF0F2F2C),
-    topBarContent = Color(0xFFE6FFFA)
+    activeHeaderBg = Color(0xFF1A1A1A),
+    inactiveHeaderBg = Color(0xFF0D0D0D),
+    activeIndicator = Color(0xFFFFFFFF),
+    inactiveIndicator = Color(0xFF303030),
+    paneBg = Color(0xFF0A0A0A),
+    inactivePaneBg = Color(0xFF000000),
+    selectedRowBg = Color(0xFF333333),
+    hairline = Color(0xFF1E1E1E),
+    paneDivider = Color(0xFF333333),
+    toolbarBg = Color(0xFF000000),
+    subtleText = Color(0xFF9E9E9E),
+    topBarBg = Color(0xFF000000),
+    topBarContent = Color(0xFFFFFFFF)
 )
 
 val LocalPaneColors = staticCompositionLocalOf { LightPaneColors }
 
 private val LightColorScheme = lightColorScheme(
-    primary = Color(0xFF0F766E),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFCCFBF1),
-    onPrimaryContainer = Color(0xFF134E4A),
-    secondary = Color(0xFF475569),
-    onSecondary = Color.White,
-    background = Color(0xFFF8FAFC),
-    onBackground = Color(0xFF0F172A),
+    primary = Color(0xFF111111),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFE5E5E5),
+    onPrimaryContainer = Color(0xFF111111),
+    secondary = Color(0xFF555555),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFE5E5E5),
+    onSecondaryContainer = Color(0xFF111111),
+    tertiary = Color(0xFF333333),
+    onTertiary = Color(0xFFFFFFFF),
+    background = Color(0xFFFFFFFF),
+    onBackground = Color(0xFF111111),
     surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF0F172A),
-    surfaceVariant = Color(0xFFF1F5F9),
-    onSurfaceVariant = Color(0xFF475569),
-    outline = Color(0xFFCBD5E1),
-    error = Color(0xFFDC2626),
-    onError = Color.White
+    onSurface = Color(0xFF111111),
+    surfaceVariant = Color(0xFFEEEEEE),
+    onSurfaceVariant = Color(0xFF555555),
+    surfaceTint = Color.Transparent,
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFFAFAFA),
+    surfaceContainer = Color(0xFFF5F5F5),
+    surfaceContainerHigh = Color(0xFFEEEEEE),
+    surfaceContainerHighest = Color(0xFFE5E5E5),
+    outline = Color(0xFFCCCCCC),
+    outlineVariant = Color(0xFFDCDCDC),
+    inverseSurface = Color(0xFF1A1A1A),
+    inverseOnSurface = Color(0xFFFFFFFF),
+    inversePrimary = Color(0xFFFFFFFF),
+    error = Color(0xFF111111),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFE5E5E5),
+    onErrorContainer = Color(0xFF111111)
 )
 
 private val DarkColorScheme = darkColorScheme(
-    primary = Color(0xFF2DD4BF),
-    onPrimary = Color(0xFF042F2E),
-    primaryContainer = Color(0xFF115E59),
-    onPrimaryContainer = Color(0xFFCCFBF1),
-    secondary = Color(0xFF94A3B8),
-    onSecondary = Color(0xFF0F172A),
-    background = Color(0xFF0E1115),
-    onBackground = Color(0xFFE2E8F0),
-    surface = Color(0xFF161B22),
-    onSurface = Color(0xFFE2E8F0),
-    surfaceVariant = Color(0xFF1E293B),
-    onSurfaceVariant = Color(0xFF94A3B8),
-    outline = Color(0xFF334155),
-    error = Color(0xFFF87171),
-    onError = Color(0xFF450A0A)
+    primary = Color(0xFFFFFFFF),
+    onPrimary = Color(0xFF000000),
+    primaryContainer = Color(0xFF2E2E2E),
+    onPrimaryContainer = Color(0xFFFFFFFF),
+    secondary = Color(0xFFAAAAAA),
+    onSecondary = Color(0xFF000000),
+    secondaryContainer = Color(0xFF2A2A2A),
+    onSecondaryContainer = Color(0xFFFFFFFF),
+    tertiary = Color(0xFFD4D4D4),
+    onTertiary = Color(0xFF000000),
+    background = Color(0xFF000000),
+    onBackground = Color(0xFFFFFFFF),
+    surface = Color(0xFF121212),
+    onSurface = Color(0xFFFFFFFF),
+    surfaceVariant = Color(0xFF242424),
+    onSurfaceVariant = Color(0xFFB0B0B0),
+    surfaceTint = Color.Transparent,
+    surfaceContainerLowest = Color(0xFF000000),
+    surfaceContainerLow = Color(0xFF0D0D0D),
+    surfaceContainer = Color(0xFF141414),
+    surfaceContainerHigh = Color(0xFF1C1C1C),
+    surfaceContainerHighest = Color(0xFF262626),
+    outline = Color(0xFF404040),
+    outlineVariant = Color(0xFF2E2E2E),
+    inverseSurface = Color(0xFFEAEAEA),
+    inverseOnSurface = Color(0xFF111111),
+    inversePrimary = Color(0xFF111111),
+    error = Color(0xFFFFFFFF),
+    onError = Color(0xFF000000),
+    errorContainer = Color(0xFF2A2A2A),
+    onErrorContainer = Color(0xFFFFFFFF)
 )
 
 @Composable
@@ -119,8 +151,7 @@ fun DualPaneFMTheme(
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
             val controller = WindowCompat.getInsetsController(window, view)
-            // Top bar uses deep teal in both themes, so status bar icons always stay light.
-            controller.isAppearanceLightStatusBars = false
+            controller.isAppearanceLightStatusBars = !isDark
             controller.isAppearanceLightNavigationBars = !isDark
         }
     }

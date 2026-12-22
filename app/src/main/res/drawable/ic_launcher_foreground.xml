@@ -11,27 +11,27 @@
         android:pathData="M24,30C24,27.79 25.79,26 28,26H50C51.1,26 52,26.9 52,28V80C52,81.1 51.1,82 50,82H28C25.79,82 24,80.21 24,78V30Z" />
     <!-- Right pane card -->
     <path
-        android:fillColor="#E6FFFA"
+        android:fillColor="#E5E5E5"
         android:pathData="M56,28C56,26.9 56.9,26 58,26H80C82.21,26 84,27.79 84,30V78C84,80.21 82.21,82 80,82H58C56.9,82 56,81.1 56,80V28Z" />
     <!-- Left folder glyph -->
     <path
-        android:fillColor="#F59E0B"
+        android:fillColor="#111111"
         android:pathData="M29,37C29,35.9 29.9,35 31,35H36.5L39,37.5H45C46.1,37.5 47,38.4 47,39.5V46C47,47.1 46.1,48 45,48H31C29.9,48 29,47.1 29,46V37Z" />
     <!-- Left list lines -->
     <path
-        android:fillColor="#94A3B8"
+        android:fillColor="#999999"
         android:pathData="M29,54h18v3h-18zM29,61h14v3h-14zM29,68h18v3h-18z" />
     <!-- Right folder glyph -->
     <path
-        android:fillColor="#0D9488"
+        android:fillColor="#444444"
         android:pathData="M61,37C61,35.9 61.9,35 63,35H68.5L71,37.5H77C78.1,37.5 79,38.4 79,39.5V46C79,47.1 78.1,48 77,48H63C61.9,48 61,47.1 61,46V37Z" />
     <!-- Right list lines -->
     <path
-        android:fillColor="#5EEAD4"
+        android:fillColor="#888888"
         android:pathData="M61,54h18v3h-18zM61,61h12v3h-12zM61,68h16v3h-16z" />
     <!-- Center transfer arrows badge -->
     <path
-        android:fillColor="#115E59"
+        android:fillColor="#000000"
         android:pathData="M54,48a8,8 0 1,0 0,16a8,8 0 1,0 0,-16z" />
     <path
         android:fillColor="#FFFFFF"

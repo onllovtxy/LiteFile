@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,9 +25,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FolderCopy
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -37,12 +42,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -154,54 +163,130 @@ fun DualPaneScreen(viewModel: MainViewModel) {
                 .navigationBarsPadding()
                 .imePadding()
         ) {
-            // Compact top bar tailored for dual-pane MT / NP style density
+            // Compact top bar with centered active path/stats and overflow menu
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(42.dp)
+                    .height(52.dp)
                     .background(paneColors.topBarBg)
-                    .padding(horizontal = 10.dp)
+                    .padding(horizontal = 8.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.FolderCopy,
                     contentDescription = null,
                     tint = paneColors.topBarContent,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(17.dp)
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(5.dp))
                 Text(
                     text = "LiteFile",
                     color = paneColors.topBarContent,
-                    fontSize = 15.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold
                 )
-                Spacer(modifier = Modifier.weight(1f))
                 if (state.hasStoragePermission) {
-                    IconButton(
-                        onClick = { viewModel.toggleFilterVisible() },
-                        modifier = Modifier.size(34.dp)
+                    val activePane = state.activePane
+                    val topPath = if (activePane.currentPath.endsWith('/')) {
+                        activePane.currentPath
+                    } else {
+                        "${activePane.currentPath}/"
+                    }
+                    val diskPart = if (activePane.freeSpaceText.isNotEmpty() && activePane.totalSpaceText.isNotEmpty()) {
+                        val free = activePane.freeSpaceText.replace(" ", "")
+                        val total = activePane.totalSpaceText.replace(" ", "")
+                        "  磁盘:$free/$total"
+                    } else if (activePane.freeSpaceText.isNotEmpty()) {
+                        "  磁盘:${activePane.freeSpaceText.replace(" ", "")}"
+                    } else {
+                        ""
+                    }
+                    val topMeta = if (activePane.isSelectionMode) {
+                        "已选:${activePane.selectedPaths.size} 项$diskPart"
+                    } else {
+                        "文件夹:${activePane.folderCount} 文件:${activePane.fileCount}$diskPart"
+                    }
+                    var showTopMenu by remember { mutableStateOf(false) }
+
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { viewModel.showPathJumpDialog(state.activeSide) }
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Search,
-                            contentDescription = "筛选当前目录",
-                            tint = paneColors.topBarContent,
-                            modifier = Modifier.size(19.dp)
+                        Text(
+                            text = topPath,
+                            color = paneColors.topBarContent,
+                            fontSize = 12.5.sp,
+                            lineHeight = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.StartEllipsis
+                        )
+                        Spacer(modifier = Modifier.height(1.dp))
+                        Text(
+                            text = topMeta,
+                            color = paneColors.subtleText,
+                            fontSize = 9.5.sp,
+                            lineHeight = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    IconButton(
-                        onClick = { viewModel.setActiveSide(state.activeSide.opposite()) },
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SwapHoriz,
-                            contentDescription = "切换活动栏",
-                            tint = paneColors.topBarContent,
-                            modifier = Modifier.size(20.dp)
-                        )
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Box {
+                        IconButton(
+                            onClick = { showTopMenu = true },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "更多操作",
+                                tint = paneColors.topBarContent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showTopMenu,
+                            onDismissRequest = { showTopMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("筛选当前目录") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showTopMenu = false
+                                    viewModel.toggleFilterVisible()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("切换活动栏") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SwapHoriz,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showTopMenu = false
+                                    viewModel.setActiveSide(state.activeSide.opposite())
+                                }
+                            )
+                        }
                     }
+                } else {
+                    Spacer(modifier = Modifier.weight(1f))
                 }
             }
+            HorizontalDivider(thickness = 0.5.dp, color = paneColors.paneDivider)
 
             if (!state.hasStoragePermission) {
                 PermissionRequiredView(onGrantClick = ::requestStorageAccess)
@@ -216,11 +301,10 @@ fun DualPaneScreen(viewModel: MainViewModel) {
                         state = state.leftPane,
                         isActive = state.activeSide == PaneSide.LEFT,
                         onActivate = { viewModel.setActiveSide(PaneSide.LEFT) },
-                        onHeaderClick = { viewModel.showPathJumpDialog(PaneSide.LEFT) },
                         onParentClick = { viewModel.navigateUp(PaneSide.LEFT) },
                         onItemClick = { item -> viewModel.handleItemClick(PaneSide.LEFT, item, ::openWithSystem) },
                         onItemLongClick = { item -> viewModel.showItemActions(PaneSide.LEFT, item) },
-                        onItemIconClick = { item -> viewModel.toggleItemSelection(PaneSide.LEFT, item) },
+                        onToggleSelect = { item -> viewModel.toggleItemSelection(PaneSide.LEFT, item) },
                         onFilterChange = { q -> viewModel.updateFilterQuery(PaneSide.LEFT, q) },
                         onFilterClose = { viewModel.toggleFilterVisible(PaneSide.LEFT) },
                         onGoRoot = { viewModel.navigateTo(PaneSide.LEFT, StorageHelper.primaryStoragePath()) },
@@ -230,7 +314,7 @@ fun DualPaneScreen(viewModel: MainViewModel) {
                     // Crisp spine divider separating the two panes
                     Box(
                         modifier = Modifier
-                            .width(1.5.dp)
+                            .width(1.dp)
                             .fillMaxHeight()
                             .background(paneColors.paneDivider)
                     )
@@ -239,11 +323,10 @@ fun DualPaneScreen(viewModel: MainViewModel) {
                         state = state.rightPane,
                         isActive = state.activeSide == PaneSide.RIGHT,
                         onActivate = { viewModel.setActiveSide(PaneSide.RIGHT) },
-                        onHeaderClick = { viewModel.showPathJumpDialog(PaneSide.RIGHT) },
                         onParentClick = { viewModel.navigateUp(PaneSide.RIGHT) },
                         onItemClick = { item -> viewModel.handleItemClick(PaneSide.RIGHT, item, ::openWithSystem) },
                         onItemLongClick = { item -> viewModel.showItemActions(PaneSide.RIGHT, item) },
-                        onItemIconClick = { item -> viewModel.toggleItemSelection(PaneSide.RIGHT, item) },
+                        onToggleSelect = { item -> viewModel.toggleItemSelection(PaneSide.RIGHT, item) },
                         onFilterChange = { q -> viewModel.updateFilterQuery(PaneSide.RIGHT, q) },
                         onFilterClose = { viewModel.toggleFilterVisible(PaneSide.RIGHT) },
                         onGoRoot = { viewModel.navigateTo(PaneSide.RIGHT, StorageHelper.primaryStoragePath()) },
