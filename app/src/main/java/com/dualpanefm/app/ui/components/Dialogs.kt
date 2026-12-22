@@ -45,6 +45,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -82,7 +83,29 @@ fun ItemActionsDialog(
     onShare: () -> Unit,
     onProperties: () -> Unit
 ) {
-    val targetLabel = side.opposite().label
+    val copyLabel = if (side == PaneSide.LEFT) "复制 >>" else "<< 复制"
+    val moveLabel = if (side == PaneSide.LEFT) "移动 >>" else "<< 移动"
+    val tint = MaterialTheme.colorScheme.onSurface
+    val actions = buildList {
+        add(ActionMenuItem(Icons.Rounded.ContentCopy, copyLabel, tint, onCopyToOpposite))
+        add(ActionMenuItem(Icons.AutoMirrored.Rounded.DriveFileMove, moveLabel, tint, onMoveToOpposite))
+        add(ActionMenuItem(Icons.Rounded.Delete, "删除", tint, onDelete))
+        add(ActionMenuItem(Icons.Rounded.DriveFileRenameOutline, "重命名", tint, onRename))
+        add(ActionMenuItem(Icons.Rounded.FolderZip, "压缩", tint, onCompress))
+        if (item.isArchivePreviewable) {
+            add(ActionMenuItem(Icons.Rounded.Unarchive, "解压", tint, onExtract))
+        }
+        add(ActionMenuItem(Icons.Rounded.CheckBox, "多选", tint, onToggleSelect))
+        add(ActionMenuItem(Icons.Rounded.Info, "属性", tint, onProperties))
+        if (!item.isDirectory) {
+            add(ActionMenuItem(Icons.Rounded.Share, "分享", tint, onShare))
+            add(ActionMenuItem(Icons.AutoMirrored.Rounded.OpenInNew, "打开方式", tint, onOpenWithSystem))
+            if (item.isPreviewable) {
+                add(ActionMenuItem(Icons.Rounded.Visibility, "预览", tint, onPreview))
+            }
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(14.dp),
@@ -104,27 +127,28 @@ fun ItemActionsDialog(
             }
         },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                ActionMenuRow(Icons.Rounded.ContentCopy, "复制到$targetLabel", MaterialTheme.colorScheme.primary, onCopyToOpposite)
-                ActionMenuRow(Icons.AutoMirrored.Rounded.DriveFileMove, "移动到$targetLabel", MaterialTheme.colorScheme.primary, onMoveToOpposite)
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                ActionMenuRow(Icons.Rounded.DriveFileRenameOutline, "重命名", MaterialTheme.colorScheme.onSurface, onRename)
-                ActionMenuRow(Icons.Rounded.Delete, "删除", MaterialTheme.colorScheme.error, onDelete)
-                ActionMenuRow(Icons.Rounded.CheckBox, "多选 / 取消选中", MaterialTheme.colorScheme.onSurface, onToggleSelect)
-                ActionMenuRow(Icons.Rounded.FolderZip, "压缩为 ZIP", MaterialTheme.colorScheme.onSurface, onCompress)
-                if (item.isArchivePreviewable) {
-                    ActionMenuRow(Icons.Rounded.Unarchive, "解压", MaterialTheme.colorScheme.onSurface, onExtract)
-                }
-                if (!item.isDirectory) {
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                    if (item.isPreviewable) {
-                        ActionMenuRow(Icons.Rounded.Visibility, "内置预览（只读）", MaterialTheme.colorScheme.onSurface, onPreview)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                actions.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        pair.forEach { action ->
+                            ActionMenuCell(
+                                item = action,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (pair.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
                     }
-                    ActionMenuRow(Icons.AutoMirrored.Rounded.OpenInNew, "使用系统应用打开", MaterialTheme.colorScheme.onSurface, onOpenWithSystem)
-                    ActionMenuRow(Icons.Rounded.Share, "分享", MaterialTheme.colorScheme.onSurface, onShare)
                 }
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                ActionMenuRow(Icons.Rounded.Info, "属性", MaterialTheme.colorScheme.onSurface, onProperties)
             }
         },
         confirmButton = {
@@ -133,23 +157,40 @@ fun ItemActionsDialog(
     )
 }
 
+private data class ActionMenuItem(
+    val icon: ImageVector,
+    val label: String,
+    val tint: Color,
+    val onClick: () -> Unit
+)
+
 @Composable
-private fun ActionMenuRow(
-    icon: ImageVector,
-    label: String,
-    tint: Color,
-    onClick: () -> Unit
+private fun ActionMenuCell(
+    item: ActionMenuItem,
+    modifier: Modifier = Modifier
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp, horizontal = 4.dp)
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = item.onClick)
+            .padding(vertical = 12.dp, horizontal = 6.dp)
     ) {
-        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
-        Spacer(modifier = Modifier.width(12.dp))
-        Text(text = label, color = tint, fontSize = 14.sp)
+        Icon(
+            imageVector = item.icon,
+            contentDescription = null,
+            tint = item.tint,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Text(
+            text = item.label,
+            color = item.tint,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
