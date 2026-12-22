@@ -21,7 +21,12 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.charset.Charset
+import java.nio.file.AccessDeniedException
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
+import java.nio.file.NotDirectoryException
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -48,44 +53,71 @@ class FileRepository {
     ): Result<DirectoryListing> = withContext(Dispatchers.IO) {
         runCatching {
             val dir = File(dirPath)
-            if (!dir.exists()) {
+            val dirNioPath = dir.toPath()
+            if (!Files.exists(dirNioPath)) {
                 throw IOException("目录不存在：$dirPath")
             }
-            if (!dir.isDirectory) {
+            if (!Files.isDirectory(dirNioPath)) {
                 throw IOException("不是有效文件夹：$dirPath")
             }
-            val rawChildren = dir.listFiles()
-                ?: throw IOException("无权限访问此目录（可能受 Android 系统限制）")
 
-            val trimmedQuery = filterQuery.trim().lowercase(Locale.ROOT)
-            val allVisible = ArrayList<FileItem>(rawChildren.size)
+            val trimmedQuery = filterQuery.trim()
+            val allVisible = ArrayList<FileItem>(64)
             var folderCount = 0
             var fileCount = 0
 
-            for (child in rawChildren) {
-                coroutineContext.ensureActive()
-                val name = child.name
-                val hidden = name.startsWith(".")
-                if (!showHidden && hidden) continue
-                if (trimmedQuery.isNotEmpty() && !name.lowercase(Locale.ROOT).contains(trimmedQuery)) {
-                    continue
+            try {
+                Files.newDirectoryStream(dirNioPath).use { stream ->
+                    for (entry in stream) {
+                        coroutineContext.ensureActive()
+                        val name = entry.fileName?.toString() ?: continue
+                        val hidden = name.startsWith(".")
+                        if (!showHidden && hidden) continue
+                        if (trimmedQuery.isNotEmpty() && !name.contains(trimmedQuery, ignoreCase = true)) {
+                            continue
+                        }
+
+                        // Single lstat syscall per entry instead of multiple File.* FUSE round-trips,
+                        // and never call child.list() on subdirectories (unused in UI and very slow on FUSE).
+                        val attrs = try {
+                            Files.readAttributes(entry, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+                        } catch (_: NoSuchFileException) {
+                            continue
+                        } catch (_: IOException) {
+                            null
+                        }
+
+                        val symlink = attrs?.isSymbolicLink == true
+                        val isDir = when {
+                            attrs == null -> false
+                            symlink -> runCatching { Files.isDirectory(entry) }.getOrDefault(false)
+                            else -> attrs.isDirectory
+                        }
+                        val size = if (isDir || attrs == null) 0L else attrs.size()
+                        val lastModified = attrs?.lastModifiedTime()?.toMillis() ?: 0L
+
+                        val item = FileItem(
+                            path = entry.toAbsolutePath().toString(),
+                            name = name,
+                            isDirectory = isDir,
+                            isSymlink = symlink,
+                            size = size,
+                            lastModified = lastModified,
+                            childCount = null,
+                            isHidden = hidden
+                        )
+                        if (isDir) folderCount++ else fileCount++
+                        allVisible.add(item)
+                    }
                 }
-                val isDir = child.isDirectory
-                val symlink = isSymlink(child)
-                val item = FileItem(
-                    path = child.absolutePath,
-                    name = name,
-                    isDirectory = isDir,
-                    isSymlink = symlink,
-                    size = if (isDir) 0L else child.length(),
-                    lastModified = child.lastModified(),
-                    childCount = if (isDir && child.canRead()) child.list()?.size else null,
-                    isHidden = hidden,
-                    canRead = child.canRead(),
-                    canWrite = child.canWrite()
-                )
-                if (isDir) folderCount++ else fileCount++
-                allVisible.add(item)
+            } catch (_: AccessDeniedException) {
+                throw IOException("无权限访问此目录（可能受 Android 系统限制）")
+            } catch (_: SecurityException) {
+                throw IOException("无权限访问此目录（可能受 Android 系统限制）")
+            } catch (_: NoSuchFileException) {
+                throw IOException("目录不存在：$dirPath")
+            } catch (_: NotDirectoryException) {
+                throw IOException("不是有效文件夹：$dirPath")
             }
 
             val sorted = sortItems(allVisible, sortField, sortOrder)

@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.dualpanefm.app.data.DirectoryListing
 import com.dualpanefm.app.data.FileRepository
 import com.dualpanefm.app.data.StorageHelper
 import com.dualpanefm.app.model.ArchiveListing
@@ -101,8 +102,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
+    private data class CachedListing(
+        val listing: DirectoryListing,
+        val sortField: SortField,
+        val sortOrder: SortOrder,
+        val showHidden: Boolean
+    )
+
     private var leftLoadJob: Job? = null
     private var rightLoadJob: Job? = null
+    private var leftLoadGen = 0L
+    private var rightLoadGen = 0L
+    private var leftCache: CachedListing? = null
+    private var rightCache: CachedListing? = null
     private var operationJob: Job? = null
     private var conflictDeferred: CompletableDeferred<ConflictDecision?>? = null
 
@@ -137,16 +149,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         setActiveSide(side)
+        val newPath = file.absolutePath
+        val pathChanged = paneState(side).currentPath != newPath
+        if (pathChanged) {
+            clearCache(side)
+        }
         updatePane(side) {
             it.copy(
-                currentPath = file.absolutePath,
+                currentPath = newPath,
+                items = if (pathChanged) emptyList() else it.items,
                 selectedPaths = emptySet(),
                 filterQuery = "",
                 isFilterVisible = false
             )
         }
-        savePanePath(side, file.absolutePath)
-        loadPane(side, file.absolutePath)
+        savePanePath(side, newPath)
+        loadPane(side, newPath)
     }
 
     fun navigateUp(side: PaneSide) {
@@ -165,6 +183,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshBoth() {
+        val state = _uiState.value
+        if (!state.hasStoragePermission) return
+        if (state.leftPane.currentPath == state.rightPane.currentPath) {
+            // Avoid scanning the same directory twice concurrently (e.g. cold start).
+            val targetPath = state.leftPane.currentPath
+            val sortField = state.sortField
+            val sortOrder = state.sortOrder
+            val showHidden = state.showHidden
+            leftLoadJob?.cancel()
+            rightLoadJob?.cancel()
+            val leftGen = ++leftLoadGen
+            val rightGen = ++rightLoadGen
+            val job = viewModelScope.launch {
+                updatePane(PaneSide.LEFT) { it.copy(isLoading = true, errorMessage = null) }
+                updatePane(PaneSide.RIGHT) { it.copy(isLoading = true, errorMessage = null) }
+                val result = repository.listDirectory(
+                    dirPath = targetPath,
+                    sortField = sortField,
+                    sortOrder = sortOrder,
+                    showHidden = showHidden,
+                    filterQuery = ""
+                )
+                result.onSuccess { listing ->
+                    if (leftGen == leftLoadGen) {
+                        leftCache = CachedListing(listing, sortField, sortOrder, showHidden)
+                        applyListingToPane(PaneSide.LEFT, listing)
+                    }
+                    if (rightGen == rightLoadGen) {
+                        rightCache = CachedListing(listing, sortField, sortOrder, showHidden)
+                        applyListingToPane(PaneSide.RIGHT, listing)
+                    }
+                }.onFailure { err ->
+                    val msg = err.message ?: "无法读取目录"
+                    if (leftGen == leftLoadGen) applyErrorToPane(PaneSide.LEFT, msg)
+                    if (rightGen == rightLoadGen) applyErrorToPane(PaneSide.RIGHT, msg)
+                }
+            }
+            leftLoadJob = job
+            rightLoadJob = job
+            return
+        }
         loadPane(PaneSide.LEFT)
         loadPane(PaneSide.RIGHT)
     }
@@ -184,13 +243,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         if (!nextVisible && pane.filterQuery.isNotEmpty()) {
-            loadPane(side)
+            val cached = validCache(side, pane.currentPath)
+            if (cached != null) {
+                applyListingToPane(side, cached.listing)
+            } else {
+                loadPane(side)
+            }
         }
     }
 
     fun updateFilterQuery(side: PaneSide, query: String) {
         updatePane(side) { it.copy(filterQuery = query) }
-        loadPane(side)
+        val pane = paneState(side)
+        val cached = validCache(side, pane.currentPath)
+        if (cached != null) {
+            applyListingToPane(side, cached.listing)
+        } else {
+            loadPane(side)
+        }
     }
 
     fun toggleItemSelection(side: PaneSide, item: FileItem) {
@@ -691,52 +761,106 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!state.hasStoragePermission) return
         val pane = paneState(side)
         val path = pathOverride ?: pane.currentPath
+        val sortField = state.sortField
+        val sortOrder = state.sortOrder
+        val showHidden = state.showHidden
+
+        if (side == PaneSide.LEFT) leftLoadJob?.cancel() else rightLoadJob?.cancel()
+        val gen = if (side == PaneSide.LEFT) ++leftLoadGen else ++rightLoadGen
 
         val job = viewModelScope.launch {
             updatePane(side) { it.copy(isLoading = true, errorMessage = null) }
             val result = repository.listDirectory(
                 dirPath = path,
-                sortField = _uiState.value.sortField,
-                sortOrder = _uiState.value.sortOrder,
-                showHidden = _uiState.value.showHidden,
-                filterQuery = paneState(side).filterQuery
+                sortField = sortField,
+                sortOrder = sortOrder,
+                showHidden = showHidden,
+                filterQuery = ""
             )
+            val currentGen = if (side == PaneSide.LEFT) leftLoadGen else rightLoadGen
+            if (gen != currentGen) return@launch
+
             result.onSuccess { listing ->
-                val visiblePaths = listing.items.mapTo(HashSet(listing.items.size)) { it.path }
-                updatePane(side) { cur ->
-                    cur.copy(
-                        currentPath = listing.path,
-                        items = listing.items,
-                        selectedPaths = cur.selectedPaths.intersect(visiblePaths),
-                        isLoading = false,
-                        errorMessage = null,
-                        folderCount = listing.folderCount,
-                        fileCount = listing.fileCount,
-                        freeSpaceText = FileFormatters.formatSize(listing.freeSpaceBytes),
-                        totalSpaceText = FileFormatters.formatSize(listing.totalSpaceBytes),
-                        refreshVersion = cur.refreshVersion + 1
-                    )
-                }
+                val cached = CachedListing(listing, sortField, sortOrder, showHidden)
+                if (side == PaneSide.LEFT) leftCache = cached else rightCache = cached
+                applyListingToPane(side, listing)
             }.onFailure { err ->
-                updatePane(side) { cur ->
-                    cur.copy(
-                        items = emptyList(),
-                        selectedPaths = emptySet(),
-                        isLoading = false,
-                        errorMessage = err.message ?: "无法读取目录",
-                        folderCount = 0,
-                        fileCount = 0
-                    )
-                }
+                clearCache(side)
+                applyErrorToPane(side, err.message ?: "无法读取目录")
             }
         }
 
         if (side == PaneSide.LEFT) {
-            leftLoadJob?.cancel()
             leftLoadJob = job
         } else {
-            rightLoadJob?.cancel()
             rightLoadJob = job
+        }
+    }
+
+    private fun validCache(side: PaneSide, path: String): CachedListing? {
+        val state = _uiState.value
+        val cache = if (side == PaneSide.LEFT) leftCache else rightCache
+        return cache?.takeIf {
+            it.listing.path == path &&
+                it.sortField == state.sortField &&
+                it.sortOrder == state.sortOrder &&
+                it.showHidden == state.showHidden
+        }
+    }
+
+    private fun clearCache(side: PaneSide) {
+        if (side == PaneSide.LEFT) leftCache = null else rightCache = null
+    }
+
+    private fun applyListingToPane(side: PaneSide, listing: DirectoryListing) {
+        updatePane(side) { cur ->
+            val trimmed = cur.filterQuery.trim()
+            val visibleItems: List<FileItem>
+            val folderCount: Int
+            val fileCount: Int
+            if (trimmed.isEmpty()) {
+                visibleItems = listing.items
+                folderCount = listing.folderCount
+                fileCount = listing.fileCount
+            } else {
+                var folders = 0
+                var files = 0
+                visibleItems = listing.items.filter { item ->
+                    val matched = item.name.contains(trimmed, ignoreCase = true)
+                    if (matched) {
+                        if (item.isDirectory) folders++ else files++
+                    }
+                    matched
+                }
+                folderCount = folders
+                fileCount = files
+            }
+            val visiblePaths = visibleItems.mapTo(HashSet(visibleItems.size)) { it.path }
+            cur.copy(
+                currentPath = listing.path,
+                items = visibleItems,
+                selectedPaths = cur.selectedPaths.intersect(visiblePaths),
+                isLoading = false,
+                errorMessage = null,
+                folderCount = folderCount,
+                fileCount = fileCount,
+                freeSpaceText = FileFormatters.formatSize(listing.freeSpaceBytes),
+                totalSpaceText = FileFormatters.formatSize(listing.totalSpaceBytes),
+                refreshVersion = cur.refreshVersion + 1
+            )
+        }
+    }
+
+    private fun applyErrorToPane(side: PaneSide, message: String) {
+        updatePane(side) { cur ->
+            cur.copy(
+                items = emptyList(),
+                selectedPaths = emptySet(),
+                isLoading = false,
+                errorMessage = message,
+                folderCount = 0,
+                fileCount = 0
+            )
         }
     }
 

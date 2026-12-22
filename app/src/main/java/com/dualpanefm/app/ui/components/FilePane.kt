@@ -1,7 +1,7 @@
 package com.dualpanefm.app.ui.components
 
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -53,25 +53,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.layout.offset
 import com.dualpanefm.app.data.StorageHelper
 import com.dualpanefm.app.model.FileItem
 import com.dualpanefm.app.model.PaneState
 import com.dualpanefm.app.ui.theme.LocalPaneColors
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.exp
-import kotlin.math.roundToInt
 
 @Composable
 fun FilePane(
@@ -193,21 +193,22 @@ fun FilePane(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         if (!isAtRoot) {
-                            item(key = "__parent__") {
+                            item(key = "__parent__", contentType = "parent") {
                                 ParentDirRow(onClick = onParentClick)
                                 HorizontalDivider(thickness = 0.5.dp, color = paneColors.hairline)
                             }
                         }
 
                         if (!state.isLoading && state.items.isEmpty()) {
-                            item(key = "__empty__") {
+                            item(key = "__empty__", contentType = "empty") {
                                 EmptyDirPlaceholder(isFiltered = state.filterQuery.isNotBlank())
                             }
                         }
 
                         items(
                             items = state.items,
-                            key = { it.path }
+                            key = { it.path },
+                            contentType = { "file" }
                         ) { item ->
                             val selected = item.path in state.selectedPaths
                             FileRow(
@@ -282,9 +283,10 @@ private fun FileRow(
     val softLimitPx = with(density) { 56.dp.toPx() }
     val triggerPx = with(density) { 26.dp.toPx() }
 
-    val offsetX = remember(item.path) { Animatable(0f) }
-    var rawDragPx by remember(item.path) { mutableFloatStateOf(0f) }
-    var armed by remember(item.path) { mutableStateOf(false) }
+    var dragOffsetX by remember { mutableFloatStateOf(0f) }
+    var rawDragPx by remember { mutableFloatStateOf(0f) }
+    var armed by remember { mutableStateOf(false) }
+    var springJob by remember { mutableStateOf<Job?>(null) }
 
     val rowBg = when {
         selected -> paneColors.selectedRowBg
@@ -292,8 +294,6 @@ private fun FileRow(
         else -> paneColors.inactivePaneBg
     }
 
-    val currentOffset = offsetX.value
-    val revealProgress = (abs(currentOffset) / triggerPx).coerceIn(0f, 1f)
     val backdropColor = if (selected) {
         MaterialTheme.colorScheme.surfaceVariant
     } else {
@@ -308,36 +308,48 @@ private fun FileRow(
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
         armed = nowArmed
-        scope.launch { offsetX.snapTo(damped) }
+        dragOffsetX = damped
     }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clipToBounds()
-            .background(backdropColor.copy(alpha = revealProgress * 0.85f))
+            .drawBehind {
+                val offset = dragOffsetX
+                if (offset != 0f) {
+                    val progress = (abs(offset) / triggerPx).coerceIn(0f, 1f)
+                    drawRect(color = backdropColor.copy(alpha = progress * 0.85f))
+                }
+            }
             .draggable(
                 state = draggableState,
                 orientation = Orientation.Horizontal,
                 onDragStarted = {
-                    rawDragPx = offsetX.value
-                    armed = abs(offsetX.value) >= triggerPx
+                    springJob?.cancel()
+                    springJob = null
+                    rawDragPx = dragOffsetX
+                    armed = abs(dragOffsetX) >= triggerPx
                 },
                 onDragStopped = {
                     val shouldToggle = armed
+                    val startX = dragOffsetX
                     rawDragPx = 0f
                     armed = false
                     if (shouldToggle) {
                         onToggleSelect()
                     }
-                    scope.launch {
-                        offsetX.animateTo(
+                    springJob = scope.launch {
+                        animate(
+                            initialValue = startX,
                             targetValue = 0f,
                             animationSpec = spring(
                                 dampingRatio = Spring.DampingRatioMediumBouncy,
                                 stiffness = Spring.StiffnessMediumLow
                             )
-                        )
+                        ) { value, _ ->
+                            dragOffsetX = value
+                        }
                     }
                 }
             )
@@ -347,7 +359,7 @@ private fun FileRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(IntrinsicSize.Min)
-                .offset { IntOffset(currentOffset.roundToInt(), 0) }
+                .graphicsLayer { translationX = dragOffsetX }
                 .background(rowBg)
                 .combinedClickable(
                     onClick = onClick,
