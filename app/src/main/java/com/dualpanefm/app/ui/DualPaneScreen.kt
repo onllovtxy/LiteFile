@@ -24,10 +24,13 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.FolderCopy
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -76,6 +79,7 @@ import com.dualpanefm.app.ui.components.PdfPreviewDialog
 import com.dualpanefm.app.ui.components.ProgressDialog
 import com.dualpanefm.app.ui.components.PropertiesDialog
 import com.dualpanefm.app.ui.components.SelectionBottomToolbar
+import com.dualpanefm.app.ui.components.SettingsDialog
 import com.dualpanefm.app.ui.components.SortOptionsDialog
 import com.dualpanefm.app.ui.components.TextInputDialog
 import com.dualpanefm.app.ui.components.TextPreviewDialog
@@ -241,6 +245,38 @@ fun DualPaneScreen(viewModel: MainViewModel) {
                             onDismissRequest = { showTopMenu = false }
                         ) {
                             DropdownMenuItem(
+                                text = { Text("排序方式") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Sort,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showTopMenu = false
+                                    viewModel.showSortDialog()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (state.showHidden) "隐藏 . 开头文件" else "显示隐藏文件") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (state.showHidden) {
+                                            Icons.Rounded.VisibilityOff
+                                        } else {
+                                            Icons.Rounded.Visibility
+                                        },
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showTopMenu = false
+                                    viewModel.toggleShowHidden()
+                                }
+                            )
+                            DropdownMenuItem(
                                 text = { Text("筛选当前目录") },
                                 leadingIcon = {
                                     Icon(
@@ -394,18 +430,12 @@ fun DualPaneScreen(viewModel: MainViewModel) {
                     )
                 } else {
                     NormalBottomToolbar(
-                        showHidden = state.showHidden,
-                        themeMode = state.themeMode,
                         onBookmarksClick = { viewModel.showPathJumpDialog(state.activeSide) },
                         onSyncClick = { viewModel.syncOppositePaneToActive() },
                         onCreateFolder = { viewModel.showCreateDialog(isFolder = true) },
                         onCreateFile = { viewModel.showCreateDialog(isFolder = false) },
                         onRefreshClick = { viewModel.refreshBoth() },
-                        onSortClick = { viewModel.showSortDialog() },
-                        onToggleHidden = { viewModel.toggleShowHidden() },
-                        onToggleFilter = { viewModel.toggleFilterVisible() },
-                        onCycleTheme = { viewModel.cycleThemeMode() },
-                        onOpenPermissionSettings = ::requestStorageAccess
+                        onSettingsClick = { viewModel.showSettingsDialog() }
                     )
                 }
             }
@@ -533,6 +563,21 @@ fun DualPaneScreen(viewModel: MainViewModel) {
                 currentOrder = dialog.currentOrder,
                 onDismiss = viewModel::dismissDialog,
                 onApply = viewModel::applySort
+            )
+        }
+
+        is ActiveDialog.Settings -> {
+            SettingsDialog(
+                themeMode = state.themeMode,
+                shizukuEnabled = state.shizukuEnabled,
+                shizukuState = state.shizukuState,
+                onSelectTheme = viewModel::setThemeMode,
+                onOpenPermissionSettings = {
+                    viewModel.dismissDialog()
+                    requestStorageAccess()
+                },
+                onToggleShizuku = viewModel::onShizukuToggle,
+                onDismiss = viewModel::dismissDialog
             )
         }
 

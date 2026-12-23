@@ -42,7 +42,9 @@ data class DirectoryListing(
     val freeSpaceBytes: Long
 )
 
-class FileRepository {
+class FileRepository(
+    private val shizukuFileReader: ShizukuFileReader? = null
+) {
 
     suspend fun listDirectory(
         dirPath: String,
@@ -51,13 +53,23 @@ class FileRepository {
         showHidden: Boolean,
         filterQuery: String = ""
     ): Result<DirectoryListing> = withContext(Dispatchers.IO) {
+        val shizuku = shizukuFileReader
+        if (shizuku != null && shizuku.isAvailable() && isRestrictedAndroidPath(dirPath)) {
+            val privileged = shizuku.listDirectory(dirPath, sortField, sortOrder, showHidden, filterQuery)
+            if (privileged.isSuccess) return@withContext privileged
+        }
+
         runCatching {
             val dir = File(dirPath)
             val dirNioPath = dir.toPath()
-            if (!Files.exists(dirNioPath)) {
-                throw IOException("目录不存在：$dirPath")
-            }
-            if (!Files.isDirectory(dirNioPath)) {
+            if (!Files.exists(dirNioPath) || !Files.isDirectory(dirNioPath)) {
+                if (shizuku != null && shizuku.isAvailable()) {
+                    val privileged = shizuku.listDirectory(dirPath, sortField, sortOrder, showHidden, filterQuery)
+                    if (privileged.isSuccess) return@runCatching privileged.getOrThrow()
+                }
+                if (!Files.exists(dirNioPath)) {
+                    throw IOException("目录不存在：$dirPath")
+                }
                 throw IOException("不是有效文件夹：$dirPath")
             }
 
@@ -111,9 +123,21 @@ class FileRepository {
                     }
                 }
             } catch (_: AccessDeniedException) {
-                throw IOException("无权限访问此目录（可能受 Android 系统限制）")
+                if (shizuku != null && shizuku.isAvailable()) {
+                    val privileged = shizuku.listDirectory(dirPath, sortField, sortOrder, showHidden, filterQuery)
+                    if (privileged.isSuccess) return@runCatching privileged.getOrThrow()
+                    throw privileged.exceptionOrNull()
+                        ?: IOException("无权限访问此目录（即使通过 Shizuku 也受系统限制）")
+                }
+                throw IOException("无权限访问此目录（可能受 Android 系统限制，可在设置中开启 Shizuku 授权）")
             } catch (_: SecurityException) {
-                throw IOException("无权限访问此目录（可能受 Android 系统限制）")
+                if (shizuku != null && shizuku.isAvailable()) {
+                    val privileged = shizuku.listDirectory(dirPath, sortField, sortOrder, showHidden, filterQuery)
+                    if (privileged.isSuccess) return@runCatching privileged.getOrThrow()
+                    throw privileged.exceptionOrNull()
+                        ?: IOException("无权限访问此目录（即使通过 Shizuku 也受系统限制）")
+                }
+                throw IOException("无权限访问此目录（可能受 Android 系统限制，可在设置中开启 Shizuku 授权）")
             } catch (_: NoSuchFileException) {
                 throw IOException("目录不存在：$dirPath")
             } catch (_: NotDirectoryException) {
@@ -378,12 +402,21 @@ class FileRepository {
 
     suspend fun getProperties(paths: List<String>): Result<PropertiesInfo> =
         withContext(Dispatchers.IO) {
+            val shizuku = shizukuFileReader
+            if (shizuku != null && shizuku.isAvailable() &&
+                paths.any { isRestrictedAndroidPath(it) || !File(it).exists() || !File(it).canRead() }
+            ) {
+                val privileged = shizuku.getProperties(paths)
+                if (privileged.isSuccess) return@withContext privileged
+            }
+
             runCatching {
                 require(paths.isNotEmpty()) { "未选择文件" }
                 var totalSize = 0L
                 var fileCount = 0
                 var folderCount = 0
                 var latestModified = 0L
+                var encounteredUnreadable = false
 
                 fun walk(file: File) {
                     val symlink = isSymlink(file)
@@ -396,13 +429,21 @@ class FileRepository {
                         return
                     }
                     folderCount++
-                    val children = file.listFiles() ?: return
+                    val children = file.listFiles()
+                    if (children == null) {
+                        encounteredUnreadable = true
+                        return
+                    }
                     for (child in children) {
                         walk(child)
                     }
                 }
 
                 paths.forEach { walk(File(it)) }
+                if (encounteredUnreadable && shizuku != null && shizuku.isAvailable()) {
+                    val privileged = shizuku.getProperties(paths)
+                    if (privileged.isSuccess) return@runCatching privileged.getOrThrow()
+                }
                 val first = File(paths.first())
                 val isMultiple = paths.size > 1
                 PropertiesInfo(
@@ -422,9 +463,22 @@ class FileRepository {
 
     suspend fun readTextFile(path: String, maxBytes: Int = 512 * 1024): Result<TextFileContent> =
         withContext(Dispatchers.IO) {
+            val shizuku = shizukuFileReader
+            val localFile = File(path)
+            if (shizuku != null && shizuku.isAvailable() &&
+                (isRestrictedAndroidPath(path) || !localFile.exists() || !localFile.canRead())
+            ) {
+                val privileged = shizuku.readTextFile(path, maxBytes)
+                if (privileged.isSuccess) return@withContext privileged
+            }
+
             runCatching {
                 val file = File(path)
                 if (!file.exists() || file.isDirectory) {
+                    if (shizuku != null && shizuku.isAvailable()) {
+                        val privileged = shizuku.readTextFile(path, maxBytes)
+                        if (privileged.isSuccess) return@runCatching privileged.getOrThrow()
+                    }
                     throw IOException("无法读取该文件")
                 }
                 val fileSize = file.length()
@@ -961,6 +1015,12 @@ class FileRepository {
 
     companion object {
         private val ILLEGAL_CHARS = charArrayOf('/', '\u0000')
+        private val RESTRICTED_ANDROID_REGEX = Regex(".*/Android/(data|obb)(/.*)?$")
+
+        fun isRestrictedAndroidPath(path: String): Boolean {
+            val normalized = path.replace('\\', '/').trimEnd('/')
+            return RESTRICTED_ANDROID_REGEX.matches(normalized)
+        }
 
         fun defaultArchiveName(items: List<FileItem>, parentDirPath: String): String {
             return if (items.size == 1) {

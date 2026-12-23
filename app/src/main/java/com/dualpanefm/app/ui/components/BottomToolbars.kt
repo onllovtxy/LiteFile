@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SyncAlt
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -48,7 +49,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dualpanefm.app.model.PaneSide
 import com.dualpanefm.app.model.PaneState
-import com.dualpanefm.app.model.ThemeMode
 import com.dualpanefm.app.model.TransferMode
 import com.dualpanefm.app.ui.theme.LocalPaneColors
 
@@ -108,18 +108,12 @@ private fun SmallPillAction(
 
 @Composable
 fun NormalBottomToolbar(
-    showHidden: Boolean,
-    themeMode: ThemeMode,
     onBookmarksClick: () -> Unit,
     onSyncClick: () -> Unit,
     onCreateFolder: () -> Unit,
     onCreateFile: () -> Unit,
     onRefreshClick: () -> Unit,
-    onSortClick: () -> Unit,
-    onToggleHidden: () -> Unit,
-    onToggleFilter: () -> Unit,
-    onCycleTheme: () -> Unit,
-    onOpenPermissionSettings: () -> Unit
+    onSettingsClick: () -> Unit
 ) {
     val paneColors = LocalPaneColors.current
     var showCreateMenu by remember { mutableStateOf(false) }
@@ -190,38 +184,17 @@ fun NormalBottomToolbar(
                     onDismissRequest = { showMoreMenu = false }
                 ) {
                     DropdownMenuItem(
-                        text = { Text("排序方式") },
+                        text = { Text("设置") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
                         onClick = {
                             showMoreMenu = false
-                            onSortClick()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (showHidden) "隐藏 . 开头文件" else "显示隐藏文件") },
-                        onClick = {
-                            showMoreMenu = false
-                            onToggleHidden()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("筛选当前目录") },
-                        onClick = {
-                            showMoreMenu = false
-                            onToggleFilter()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("外观：${themeMode.label}") },
-                        onClick = {
-                            showMoreMenu = false
-                            onCycleTheme()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("存储权限设置") },
-                        onClick = {
-                            showMoreMenu = false
-                            onOpenPermissionSettings()
+                            onSettingsClick()
                         }
                     )
                 }

@@ -1,10 +1,15 @@
 package com.dualpanefm.app
 
+import com.dualpanefm.app.data.DirectoryListing
 import com.dualpanefm.app.data.FileRepository
+import com.dualpanefm.app.data.ShizukuFileReader
 import com.dualpanefm.app.model.ConflictAction
 import com.dualpanefm.app.model.ConflictDecision
+import com.dualpanefm.app.model.FileItem
+import com.dualpanefm.app.model.PropertiesInfo
 import com.dualpanefm.app.model.SortField
 import com.dualpanefm.app.model.SortOrder
+import com.dualpanefm.app.model.TextFileContent
 import com.dualpanefm.app.model.TransferMode
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -269,5 +274,87 @@ class FileRepositoryTest {
         assertEquals(1, overwriteSummary.failed)
         assertEquals(1, overwriteSummary.succeeded)
         assertEquals("new-data", existing.readText())
+    }
+
+    @Test
+    fun restrictedAndroidPathsUseShizukuReaderWhenAvailable() = runBlocking {
+        assertTrue(FileRepository.isRestrictedAndroidPath("/storage/emulated/0/Android/data"))
+        assertTrue(FileRepository.isRestrictedAndroidPath("/storage/emulated/0/Android/data/com.example/files"))
+        assertTrue(FileRepository.isRestrictedAndroidPath("/storage/emulated/0/Android/obb/"))
+        assertFalse(FileRepository.isRestrictedAndroidPath("/storage/emulated/0/Android/media"))
+        assertFalse(FileRepository.isRestrictedAndroidPath("/storage/emulated/0/Download"))
+
+        val fakeReader = object : ShizukuFileReader {
+            override fun isAvailable(): Boolean = true
+            override suspend fun isDirectory(path: String): Boolean = true
+            override suspend fun listDirectory(
+                dirPath: String,
+                sortField: SortField,
+                sortOrder: SortOrder,
+                showHidden: Boolean,
+                filterQuery: String
+            ): Result<DirectoryListing> = Result.success(
+                DirectoryListing(
+                    path = dirPath,
+                    items = listOf(
+                        FileItem(
+                            path = "$dirPath/com.example.app",
+                            name = "com.example.app",
+                            isDirectory = true,
+                            isSymlink = false,
+                            size = 0L,
+                            lastModified = 100L
+                        )
+                    ),
+                    folderCount = 1,
+                    fileCount = 0,
+                    totalSpaceBytes = 1000L,
+                    freeSpaceBytes = 500L
+                )
+            )
+
+            override suspend fun getProperties(paths: List<String>): Result<PropertiesInfo> =
+                Result.success(
+                    PropertiesInfo(
+                        name = "com.example.app",
+                        path = paths.first(),
+                        isMultiple = false,
+                        isDirectory = true,
+                        totalSize = 42L,
+                        fileCount = 1,
+                        folderCount = 1,
+                        lastModified = 100L,
+                        permissions = "rwx",
+                        isSymlink = false
+                    )
+                )
+
+            override suspend fun readTextFile(path: String, maxBytes: Int): Result<TextFileContent> =
+                Result.success(
+                    TextFileContent(
+                        path = path,
+                        name = "cfg.txt",
+                        text = "from-shizuku",
+                        truncated = false,
+                        isBinary = false,
+                        sizeBytes = 12L
+                    )
+                )
+        }
+
+        val shizukuRepo = FileRepository(shizukuFileReader = fakeReader)
+        val listing = shizukuRepo.listDirectory(
+            dirPath = "/storage/emulated/0/Android/data",
+            sortField = SortField.NAME,
+            sortOrder = SortOrder.ASC,
+            showHidden = false
+        ).getOrThrow()
+        assertEquals(listOf("com.example.app"), listing.items.map { it.name })
+
+        val props = shizukuRepo.getProperties(listOf("/storage/emulated/0/Android/data/com.example.app")).getOrThrow()
+        assertEquals(42L, props.totalSize)
+
+        val text = shizukuRepo.readTextFile("/storage/emulated/0/Android/data/com.example.app/cfg.txt").getOrThrow()
+        assertEquals("from-shizuku", text.text)
     }
 }

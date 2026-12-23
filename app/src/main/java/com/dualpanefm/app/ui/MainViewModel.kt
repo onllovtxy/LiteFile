@@ -21,6 +21,9 @@ import com.dualpanefm.app.model.SortOrder
 import com.dualpanefm.app.model.TextFileContent
 import com.dualpanefm.app.model.ThemeMode
 import com.dualpanefm.app.model.TransferMode
+import com.dualpanefm.app.shizuku.ShizukuManager
+import com.dualpanefm.app.shizuku.ShizukuState
+import com.dualpanefm.app.shizuku.ShizukuStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -43,6 +46,7 @@ sealed interface ActiveDialog {
     data class Extract(val side: PaneSide, val item: FileItem, val folderName: String) : ActiveDialog
     data class PathJump(val side: PaneSide, val initialPath: String) : ActiveDialog
     data class SortOptions(val currentField: SortField, val currentOrder: SortOrder) : ActiveDialog
+    data object Settings : ActiveDialog
     data class Properties(val info: PropertiesInfo?, val isLoading: Boolean, val error: String? = null) : ActiveDialog
     data class TextPreview(val content: TextFileContent, val isLoading: Boolean = false) : ActiveDialog
     data class ImageViewer(val item: FileItem) : ActiveDialog
@@ -66,6 +70,8 @@ data class MainUiState(
     val sortOrder: SortOrder = SortOrder.ASC,
     val showHidden: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val shizukuEnabled: Boolean = false,
+    val shizukuState: ShizukuState = ShizukuState(),
     val activeDialog: ActiveDialog? = null,
     val operationProgress: OperationProgress? = null,
     val conflictPrompt: ConflictPrompt? = null
@@ -77,7 +83,19 @@ data class MainUiState(
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val repository = FileRepository()
+    private var pendingEnableShizuku = false
+    private val initialShizukuEnabled = prefs.getBoolean(KEY_SHIZUKU_ENABLED, false)
+    private val shizukuManager = ShizukuManager(
+        context = application,
+        onPermissionResult = { granted ->
+            viewModelScope.launch {
+                handleShizukuPermissionResult(granted)
+            }
+        }
+    ).apply {
+        setChannelEnabled(initialShizukuEnabled)
+    }
+    private val repository = FileRepository(shizukuFileReader = shizukuManager)
     private val rootPath = StorageHelper.primaryStoragePath()
 
     private val _uiState = MutableStateFlow(
@@ -94,7 +112,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             sortField = loadSortField(),
             sortOrder = loadSortOrder(),
             showHidden = prefs.getBoolean(KEY_SHOW_HIDDEN, false),
-            themeMode = loadThemeMode()
+            themeMode = loadThemeMode(),
+            shizukuEnabled = initialShizukuEnabled,
+            shizukuState = shizukuManager.state.value
         )
     )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -119,18 +139,113 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var conflictDeferred: CompletableDeferred<ConflictDecision?>? = null
 
     init {
+        viewModelScope.launch {
+            shizukuManager.state.collect { s ->
+                _uiState.update { it.copy(shizukuState = s) }
+            }
+        }
         if (_uiState.value.hasStoragePermission) {
             refreshBoth()
         }
     }
 
+    override fun onCleared() {
+        shizukuManager.dispose()
+        super.onCleared()
+    }
+
     fun onPermissionChecked() {
+        val wasShizukuAvailable = _uiState.value.shizukuEnabled && _uiState.value.shizukuState.isGranted
+        val currentShizuku = shizukuManager.refreshStatus()
         val granted = StorageHelper.hasAllFilesAccess(getApplication())
         val wasGranted = _uiState.value.hasStoragePermission
-        _uiState.update { it.copy(hasStoragePermission = granted) }
+        _uiState.update { it.copy(hasStoragePermission = granted, shizukuState = currentShizuku) }
+        val isShizukuAvailableNow = _uiState.value.shizukuEnabled && currentShizuku.isGranted
         if (granted && !wasGranted) {
             refreshBoth()
+        } else if (granted && isShizukuAvailableNow != wasShizukuAvailable) {
+            clearCache(PaneSide.LEFT)
+            clearCache(PaneSide.RIGHT)
+            refreshBoth()
         } else if (granted && _uiState.value.leftPane.items.isEmpty() && _uiState.value.leftPane.errorMessage == null) {
+            refreshBoth()
+        }
+    }
+
+    fun onShizukuToggle(enable: Boolean) {
+        if (!enable) {
+            pendingEnableShizuku = false
+            setShizukuChannelEnabled(false)
+            return
+        }
+
+        val status = shizukuManager.refreshStatus()
+        when (status.status) {
+            ShizukuStatus.GRANTED -> {
+                pendingEnableShizuku = false
+                setShizukuChannelEnabled(true)
+            }
+
+            ShizukuStatus.PERMISSION_REQUIRED -> {
+                pendingEnableShizuku = true
+                if (!shizukuManager.requestPermission()) {
+                    pendingEnableShizuku = false
+                    setShizukuChannelEnabled(false)
+                    dismissDialog()
+                    emitMessage("发起 Shizuku 授权失败，请确认 Shizuku 正在运行")
+                }
+            }
+
+            ShizukuStatus.NOT_RUNNING -> {
+                pendingEnableShizuku = false
+                setShizukuChannelEnabled(false, shouldRefresh = false)
+                val opened = shizukuManager.openShizukuApp()
+                dismissDialog()
+                emitMessage(
+                    if (opened) {
+                        "请先在 Shizuku 中启动服务，再返回开启"
+                    } else {
+                        "Shizuku 服务未运行，请先启动 Shizuku"
+                    }
+                )
+            }
+
+            ShizukuStatus.NOT_INSTALLED -> {
+                pendingEnableShizuku = false
+                setShizukuChannelEnabled(false, shouldRefresh = false)
+                dismissDialog()
+                emitMessage("未检测到 Shizuku，请先安装并启动 Shizuku 或 Sui")
+            }
+
+            ShizukuStatus.UNSUPPORTED -> {
+                pendingEnableShizuku = false
+                setShizukuChannelEnabled(false, shouldRefresh = false)
+                dismissDialog()
+                emitMessage("当前 Shizuku 版本过低，请更新后重试")
+            }
+        }
+    }
+
+    private fun handleShizukuPermissionResult(granted: Boolean) {
+        val shouldEnable = pendingEnableShizuku
+        pendingEnableShizuku = false
+        if (granted && shouldEnable) {
+            setShizukuChannelEnabled(true)
+            emitMessage("Shizuku 通道已开启")
+        } else if (!granted) {
+            setShizukuChannelEnabled(false, shouldRefresh = false)
+            emitMessage("已拒绝 Shizuku 授权，通道保持关闭")
+        }
+    }
+
+    private fun setShizukuChannelEnabled(enabled: Boolean, shouldRefresh: Boolean = true) {
+        val changed = _uiState.value.shizukuEnabled != enabled
+        prefs.edit().putBoolean(KEY_SHIZUKU_ENABLED, enabled).apply()
+        shizukuManager.setChannelEnabled(enabled)
+        _uiState.update { it.copy(shizukuEnabled = enabled, shizukuState = shizukuManager.state.value) }
+        if (shouldRefresh && changed) {
+            clearCache(PaneSide.LEFT)
+            clearCache(PaneSide.RIGHT)
             refreshBoth()
         }
     }
@@ -145,11 +260,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val clean = targetPath.trim().ifEmpty { rootPath }
         val file = File(clean)
         if (!file.exists() || !file.isDirectory) {
+            if (shizukuManager.isAvailable()) {
+                viewModelScope.launch {
+                    if (shizukuManager.isDirectory(clean)) {
+                        commitNavigateTo(side, file.absolutePath)
+                    } else {
+                        emitMessage("目录不存在：$clean")
+                    }
+                }
+                return
+            }
             emitMessage("目录不存在：$clean")
             return
         }
+        commitNavigateTo(side, file.absolutePath)
+    }
+
+    private fun commitNavigateTo(side: PaneSide, newPath: String) {
         setActiveSide(side)
-        val newPath = file.absolutePath
         val pathChanged = paneState(side).currentPath != newPath
         if (pathChanged) {
             clearCache(side)
@@ -356,6 +484,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(activeDialog = ActiveDialog.SortOptions(s.sortField, s.sortOrder)) }
     }
 
+    fun showSettingsDialog() {
+        val currentShizuku = shizukuManager.refreshStatus()
+        _uiState.update {
+            it.copy(
+                shizukuState = currentShizuku,
+                activeDialog = ActiveDialog.Settings
+            )
+        }
+    }
+
     fun dismissDialog() {
         _uiState.update { it.copy(activeDialog = null) }
     }
@@ -383,15 +521,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         emitMessage(if (next) "已显示隐藏文件" else "已隐藏以 . 开头的文件")
     }
 
-    fun cycleThemeMode() {
-        val next = when (_uiState.value.themeMode) {
-            ThemeMode.SYSTEM -> ThemeMode.LIGHT
-            ThemeMode.LIGHT -> ThemeMode.DARK
-            ThemeMode.DARK -> ThemeMode.SYSTEM
-        }
-        prefs.edit().putString(KEY_THEME_MODE, next.name).apply()
-        _uiState.update { it.copy(themeMode = next) }
-        emitMessage("主题：${next.label}")
+    fun setThemeMode(mode: ThemeMode) {
+        if (_uiState.value.themeMode == mode) return
+        prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
+        _uiState.update { it.copy(themeMode = mode) }
     }
 
     fun createEntry(side: PaneSide, name: String, isFolder: Boolean) {
@@ -910,5 +1043,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val KEY_SORT_ORDER = "sort_order"
         private const val KEY_SHOW_HIDDEN = "show_hidden"
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_SHIZUKU_ENABLED = "shizuku_enabled"
     }
 }
