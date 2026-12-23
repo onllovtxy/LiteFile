@@ -205,7 +205,7 @@ data class PaneState(
 }
 
 enum class ThemeMode(val label: String) {
-    SYSTEM("跟随系统"),
+    SYSTEM("系统"),
     LIGHT("浅色"),
     DARK("深色")
 }

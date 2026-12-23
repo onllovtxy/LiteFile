@@ -41,22 +41,6 @@ data class ShizukuState(
     val uid: Int = -1
 ) {
     val isGranted: Boolean get() = status == ShizukuStatus.GRANTED
-
-    val privilegeLabel: String
-        get() = when (uid) {
-            0 -> "Root"
-            2000 -> "ADB / Shell"
-            else -> if (uid > 0) "UID $uid" else "Shizuku"
-        }
-
-    fun description(channelEnabled: Boolean): String = when {
-        status == ShizukuStatus.NOT_INSTALLED -> "未检测到 Shizuku 服务"
-        status == ShizukuStatus.NOT_RUNNING -> "Shizuku 未运行，请先启动服务"
-        status == ShizukuStatus.UNSUPPORTED -> "Shizuku 版本过低，请更新"
-        status == ShizukuStatus.PERMISSION_REQUIRED -> "开启后请求授权以读取受限目录"
-        channelEnabled -> "已开启（$privilegeLabel）"
-        else -> "已关闭 · 开启后可读取受限目录"
-    }
 }
 
 class ShizukuManager(
