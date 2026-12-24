@@ -346,6 +346,10 @@ fun DualPaneScreen(viewModel: MainViewModel) {
                         onFilterChange = { q -> viewModel.updateFilterQuery(PaneSide.LEFT, q) },
                         onFilterClose = { viewModel.toggleFilterVisible(PaneSide.LEFT) },
                         onGoRoot = { viewModel.navigateTo(PaneSide.LEFT, StorageHelper.primaryStoragePath()) },
+                        getScrollPosition = { path -> viewModel.getScrollPosition(PaneSide.LEFT, path) },
+                        saveScrollPosition = { path, index, offset ->
+                            viewModel.saveScrollPosition(PaneSide.LEFT, path, index, offset)
+                        },
                         modifier = Modifier.weight(1f)
                     )
 
@@ -369,6 +373,10 @@ fun DualPaneScreen(viewModel: MainViewModel) {
                         onFilterChange = { q -> viewModel.updateFilterQuery(PaneSide.RIGHT, q) },
                         onFilterClose = { viewModel.toggleFilterVisible(PaneSide.RIGHT) },
                         onGoRoot = { viewModel.navigateTo(PaneSide.RIGHT, StorageHelper.primaryStoragePath()) },
+                        getScrollPosition = { path -> viewModel.getScrollPosition(PaneSide.RIGHT, path) },
+                        saveScrollPosition = { path, index, offset ->
+                            viewModel.saveScrollPosition(PaneSide.RIGHT, path, index, offset)
+                        },
                         modifier = Modifier.weight(1f)
                     )
                 }

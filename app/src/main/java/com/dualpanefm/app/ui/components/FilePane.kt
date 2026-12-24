@@ -42,13 +42,14 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,8 +69,10 @@ import androidx.compose.ui.unit.sp
 import com.dualpanefm.app.data.StorageHelper
 import com.dualpanefm.app.model.FileItem
 import com.dualpanefm.app.model.PaneState
+import com.dualpanefm.app.model.canSaveSettledScrollPosition
 import com.dualpanefm.app.ui.theme.LocalPaneColors
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.exp
@@ -87,22 +90,53 @@ fun FilePane(
     onFilterChange: (String) -> Unit,
     onFilterClose: () -> Unit,
     onGoRoot: () -> Unit,
+    getScrollPosition: (String) -> Pair<Int, Int>?,
+    saveScrollPosition: (String, Int, Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val paneColors = LocalPaneColors.current
     val listState = rememberLazyListState()
-    val scrollPositions = remember { mutableMapOf<String, Pair<Int, Int>>() }
+    val latestState = rememberUpdatedState(state)
     val isAtRoot = StorageHelper.isAtStorageRoot(state.currentPath)
 
-    // Save before the old list is replaced, then restore the newly selected directory.
     LaunchedEffect(state.currentPath) {
-        val (index, offset) = scrollPositions[state.currentPath] ?: (0 to 0)
-        listState.scrollToItem(index, offset)
-    }
-    DisposableEffect(state.currentPath) {
         val path = state.currentPath
-        onDispose {
-            scrollPositions[path] = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        val parentRowCount = if (StorageHelper.isAtStorageRoot(path)) 0 else 1
+        val savedPosition = getScrollPosition(path)
+
+        // Reset the old visual offset without touching the saved position for this path.
+        listState.scrollToItem(0, 0)
+
+        if (savedPosition != null && (savedPosition.first > 0 || savedPosition.second > 0)) {
+            val loadedItemCount = snapshotFlow {
+                val current = latestState.value
+                val itemCount = if (current.currentPath == path) current.items.size else 0
+                Pair(
+                    current.currentPath == path && !current.isLoading && itemCount > 0 &&
+                        listState.layoutInfo.totalItemsCount >= itemCount + parentRowCount,
+                    itemCount
+                )
+            }.first { it.first }.second
+            val maxIndex = (loadedItemCount + parentRowCount - 1).coerceAtLeast(0)
+            val targetIndex = savedPosition.first.coerceIn(0, maxIndex)
+            listState.scrollToItem(targetIndex, savedPosition.second)
+        }
+
+        // Only persist positions once this directory's real rows are loaded and laid out.
+        snapshotFlow {
+            val current = latestState.value
+            Triple(
+                canSaveSettledScrollPosition(
+                    currentPath = current.currentPath,
+                    expectedPath = path,
+                    isLoading = current.isLoading,
+                    itemCount = current.items.size
+                ),
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset
+            )
+        }.collect { (ready, index, offset) ->
+            if (ready) saveScrollPosition(path, index, offset)
         }
     }
 

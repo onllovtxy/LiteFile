@@ -13,6 +13,7 @@ import com.dualpanefm.app.model.ConflictPrompt
 import com.dualpanefm.app.model.FileFormatters
 import com.dualpanefm.app.model.FileItem
 import com.dualpanefm.app.model.OperationProgress
+import com.dualpanefm.app.model.PaneScrollPositions
 import com.dualpanefm.app.model.PaneSide
 import com.dualpanefm.app.model.PaneState
 import com.dualpanefm.app.model.PropertiesInfo
@@ -139,6 +140,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var operationJob: Job? = null
     private var conflictDeferred: CompletableDeferred<ConflictDecision?>? = null
     private val rangeSelection = RangeSelectionController()
+    private val leftScrollPositions = PaneScrollPositions()
+    private val rightScrollPositions = PaneScrollPositions()
 
     init {
         viewModelScope.launch {
@@ -251,6 +254,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             refreshBoth()
         }
     }
+
+    fun getScrollPosition(side: PaneSide, path: String): Pair<Int, Int>? =
+        scrollPositionsStore(side).get(path)
+
+    fun saveScrollPosition(side: PaneSide, path: String, index: Int, offset: Int) {
+        scrollPositionsStore(side).save(path, index, offset)
+    }
+
+    private fun scrollPositionsStore(side: PaneSide): PaneScrollPositions =
+        if (side == PaneSide.LEFT) leftScrollPositions else rightScrollPositions
 
     fun setActiveSide(side: PaneSide) {
         if (_uiState.value.activeSide != side) {
