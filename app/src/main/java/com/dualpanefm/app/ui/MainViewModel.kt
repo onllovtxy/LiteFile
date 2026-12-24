@@ -16,6 +16,7 @@ import com.dualpanefm.app.model.OperationProgress
 import com.dualpanefm.app.model.PaneSide
 import com.dualpanefm.app.model.PaneState
 import com.dualpanefm.app.model.PropertiesInfo
+import com.dualpanefm.app.model.RangeSelectionController
 import com.dualpanefm.app.model.SortField
 import com.dualpanefm.app.model.SortOrder
 import com.dualpanefm.app.model.TextFileContent
@@ -137,6 +138,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var rightCache: CachedListing? = null
     private var operationJob: Job? = null
     private var conflictDeferred: CompletableDeferred<ConflictDecision?>? = null
+    private val rangeSelection = RangeSelectionController()
 
     init {
         viewModelScope.launch {
@@ -278,6 +280,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun commitNavigateTo(side: PaneSide, newPath: String) {
         setActiveSide(side)
+        rangeSelection.clear(side)
         val pathChanged = paneState(side).currentPath != newPath
         if (pathChanged) {
             clearCache(side)
@@ -403,6 +406,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun rangeSelect(side: PaneSide, item: FileItem) {
+        setActiveSide(side)
+        updatePane(side) { pane ->
+            val selectedPaths = rangeSelection.select(
+                side = side,
+                visiblePaths = pane.items.map { it.path },
+                selectedPaths = pane.selectedPaths,
+                targetPath = item.path
+            )
+            pane.copy(selectedPaths = selectedPaths)
+        }
+    }
+
     fun selectAll(side: PaneSide) {
         setActiveSide(side)
         updatePane(side) { pane ->
@@ -419,6 +435,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearSelection(side: PaneSide) {
+        rangeSelection.clear(side)
         updatePane(side) { it.copy(selectedPaths = emptySet()) }
     }
 

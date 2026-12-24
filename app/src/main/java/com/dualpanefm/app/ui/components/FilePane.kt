@@ -42,6 +42,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -82,6 +83,7 @@ fun FilePane(
     onItemClick: (FileItem) -> Unit,
     onItemLongClick: (FileItem) -> Unit,
     onToggleSelect: (FileItem) -> Unit,
+    onRangeSelect: (FileItem) -> Unit,
     onFilterChange: (String) -> Unit,
     onFilterClose: () -> Unit,
     onGoRoot: () -> Unit,
@@ -89,11 +91,19 @@ fun FilePane(
 ) {
     val paneColors = LocalPaneColors.current
     val listState = rememberLazyListState()
+    val scrollPositions = remember { mutableMapOf<String, Pair<Int, Int>>() }
     val isAtRoot = StorageHelper.isAtStorageRoot(state.currentPath)
 
-    // Scroll back to top cleanly when switching directory
+    // Save before the old list is replaced, then restore the newly selected directory.
     LaunchedEffect(state.currentPath) {
-        listState.scrollToItem(0)
+        val (index, offset) = scrollPositions[state.currentPath] ?: (0 to 0)
+        listState.scrollToItem(index, offset)
+    }
+    DisposableEffect(state.currentPath) {
+        val path = state.currentPath
+        onDispose {
+            scrollPositions[path] = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        }
     }
 
     Column(
@@ -217,7 +227,8 @@ fun FilePane(
                                 isPaneActive = isActive,
                                 onClick = { onItemClick(item) },
                                 onLongClick = { onItemLongClick(item) },
-                                onToggleSelect = { onToggleSelect(item) }
+                                onToggleSelect = { onToggleSelect(item) },
+                                onRangeSelect = { onRangeSelect(item) }
                             )
                             HorizontalDivider(thickness = 0.5.dp, color = paneColors.hairline)
                         }
@@ -273,7 +284,8 @@ private fun FileRow(
     isPaneActive: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onToggleSelect: () -> Unit
+    onToggleSelect: () -> Unit,
+    onRangeSelect: () -> Unit
 ) {
     val paneColors = LocalPaneColors.current
     val density = LocalDensity.current
@@ -328,16 +340,17 @@ private fun FileRow(
                 onDragStarted = {
                     springJob?.cancel()
                     springJob = null
-                    rawDragPx = dragOffsetX
-                    armed = abs(dragOffsetX) >= triggerPx
+                    rawDragPx = 0f
+                    armed = false
                 },
                 onDragStopped = {
                     val shouldToggle = armed
+                    val selectRange = rawDragPx > 0f
                     val startX = dragOffsetX
                     rawDragPx = 0f
                     armed = false
                     if (shouldToggle) {
-                        onToggleSelect()
+                        if (selectRange) onRangeSelect() else onToggleSelect()
                     }
                     springJob = scope.launch {
                         animate(
