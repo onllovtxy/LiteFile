@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.dualpanefm.app.model.FileCategory
@@ -43,6 +44,34 @@ fun FileTypeBadge(
         MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
     } else {
         MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+    }
+
+    if (item.category == FileCategory.IMAGE) {
+        val density = LocalDensity.current
+        val badgeSize = 36.dp
+        val targetEdgePx = with(density) { badgeSize.roundToPx() * 2 }
+        Box(
+            modifier = modifier
+                .size(badgeSize)
+                .alpha(if (item.isHidden) 0.65f else 1f)
+                .clip(RoundedCornerShape(5.dp))
+                .background(bgColor),
+            contentAlignment = Alignment.Center
+        ) {
+            ImageThumbnail(
+                item = item,
+                targetEdgePx = targetEdgePx,
+                modifier = Modifier.matchParentSize()
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+        }
+        return
     }
 
     Box(

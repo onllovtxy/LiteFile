@@ -392,7 +392,7 @@ private fun FileRow(
 
             Box(
                 modifier = Modifier
-                    .padding(start = 6.dp, end = 7.dp, top = 8.dp, bottom = 8.dp),
+                    .padding(start = 6.dp, end = 7.dp, top = 7.dp, bottom = 7.dp),
                 contentAlignment = Alignment.Center
             ) {
                 FileTypeBadge(item = item)
