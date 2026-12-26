@@ -43,3 +43,9 @@ gradle assembleRelease
 
 - Android 11+ 首次启动需要授予「所有文件访问权限」（`MANAGE_EXTERNAL_STORAGE`）。
 - 受 Android 系统沙盒限制，非 Root / Shizuku 环境下 `Android/data`、`Android/obb` 目录可能无法读取，应用会友好提示而非崩溃。
+
+## License
+
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+
+Licensed under the [MIT + No Capture License (MITNC-1.1)](LICENSE) (`LicenseRef-MITNC-1.1`).
